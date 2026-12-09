@@ -13,7 +13,7 @@ set -euo pipefail
 #   先执行 ./scripts/build-server.sh；需要 MySQL 已可连接，通常也会先执行 ./scripts/init-mysql.sh。
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/build/imm-server}"
+BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/build/server}"
 : "${IMM_CONFIG:=$ROOT_DIR/loopback/single.yaml}"
 : "${IMM_LOG_LEVEL:=info}"
 
@@ -213,6 +213,7 @@ start_service() {
   fi
 }
 
+# FIXME: 目前使用了通用的 arguments ，包括 seastar 的参数，后续可考虑优化。
 for entry in "${nodes[@]}"; do
   read -r service node <<< "$entry"
   start_service "$node" "$ROOT_DIR" env IMM_NODE="$node" "$BUILD_DIR/$service/$service" --log_level "$IMM_LOG_LEVEL" \

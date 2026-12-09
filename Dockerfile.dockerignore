@@ -1,6 +1,8 @@
 *
 !server/
 !server/**
+!cmake/
+!cmake/**
 !scripts/
 !scripts/install_dependency.sh
 !scripts/dependency/

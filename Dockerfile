@@ -15,6 +15,7 @@ RUN CC=gcc-14 CXX=g++-14 JOBS="${IMM_BUILD_JOBS}" \
     && rm -rf /src/build /src/scripts
 
 COPY server /src/server
+COPY cmake /src/cmake
 
 RUN cmake \
         -S /src/server \
@@ -30,7 +31,7 @@ RUN cmake \
     && install -D /tmp/imm-build/gateway/gateway /opt/imm/bin/gateway \
     && install -D /tmp/imm-build/gate/gate /opt/imm/bin/gate \
     && install -D /tmp/imm-build/common/libimCommon.so /opt/imm/lib/libimCommon.so \
-    && rm -rf /src/server /tmp/imm-build
+    && rm -rf /src/server /src/cmake /tmp/imm-build
 
 ENV LD_LIBRARY_PATH=/opt/imm/lib:/usr/local/lib
 

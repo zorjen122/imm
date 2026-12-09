@@ -1,2 +1,2 @@
 CompileFlags:
-  CompilationDatabase: build/imm-server
+  CompilationDatabase: build/server

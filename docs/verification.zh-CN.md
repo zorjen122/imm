@@ -33,10 +33,10 @@
 
 | 命令 | 覆盖能力 | 状态 |
 | --- | --- | --- |
-| `./scripts/build-server.sh` 与 `ctest --test-dir build/imm-server --output-on-failure` | 服务端构建与基础测试 | 已验证 |
-| `./scripts/smoke/smoke-base.sh` | 注册、登录、文本和文件消息 | 已验证 |
-| `./scripts/smoke/smoke-gateway-message.sh` | 多服务协作、消息去重、好友和群聊 | 已验证 |
+| `./scripts/build-server.sh` 与 `ctest --test-dir build/server --output-on-failure` | 服务端构建与基础测试 | 已验证 |
+| `./test/smoke/smoke-base.sh` | 注册、登录、文本和文件消息 | 已验证 |
+| `./test/smoke/smoke-gateway-message.sh` | 多服务协作、消息去重、好友和群聊 | 已验证 |
 
-`server/test/unit/` 保留关键单元测试，`server/test/integrated/` 暂仅占位。
+`test/unit/` 保留关键单元测试，`test/integrated/` 暂仅占位。
 
 本地服务启动和配置见 [服务端依赖与本地流程](requirements.zh-CN.md) 与 [配置说明](configuration.zh-CN.md)。

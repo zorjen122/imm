@@ -26,6 +26,12 @@ target_link_libraries(io_queue_test PRIVATE Seastar::seastar)
 add_test(NAME unit.io_queue COMMAND io_queue_test --smp 2 --memory 256M --overprovisioned --reactor-backend epoll)
 set_tests_properties(unit.io_queue PROPERTIES TIMEOUT 30)
 
+add_executable(fd_watch_test fd_watch_test.cc)
+target_include_directories(fd_watch_test PRIVATE "${CMAKE_SOURCE_DIR}/common")
+target_link_libraries(fd_watch_test PRIVATE Seastar::seastar)
+add_test(NAME unit.fd_watch COMMAND fd_watch_test --smp 1 --memory 128M --overprovisioned --reactor-backend epoll)
+set_tests_properties(unit.fd_watch PROPERTIES TIMEOUT 30)
+
 add_executable(file_storage_test file_storage_test.cc)
 target_link_libraries(file_storage_test PRIVATE imFile)
 add_test(NAME unit.file_storage COMMAND file_storage_test --smp 1 --memory 128M --overprovisioned --reactor-backend epoll)

@@ -15,7 +15,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<EOF
-Usage: ./scripts/smoke/smoke-multi-chat.sh
+Usage: ./test/smoke/smoke-multi-chat.sh
 
 Requires two gateway services, two message services, and shared dependencies to be running, for example:
   ./scripts/init-mysql.sh
@@ -54,7 +54,7 @@ fi
 : "${GATE_URL:=http://127.0.0.1:18080}"
 
 check_chat_port() {
-  python3 "$ROOT_DIR/scripts/smoke/src/smoke_support.py" check-tcp "$@"
+  python3 "$ROOT_DIR/test/smoke/src/smoke_support.py" check-tcp "$@"
 }
 
 if ! check_chat_port "gateway node A" "$CHAT_A_HOST" "$CHAT_A_PORT" ||
@@ -134,10 +134,10 @@ IMM_REDIS_HOST="$IMM_REDIS_HOST" \
 IMM_REDIS_PORT="$IMM_REDIS_PORT" \
 IMM_REDIS_PASSWORD="$IMM_REDIS_PASSWORD" \
 RESULT_FILE="$result_file" \
-python3 "$ROOT_DIR/scripts/smoke/src/smoke_multi_chat.py"
+python3 "$ROOT_DIR/test/smoke/src/smoke_multi_chat.py"
 
 read -r server_seq delayed_server_seq < <(
-  python3 "$ROOT_DIR/scripts/smoke/src/smoke_support.py" json-fields \
+  python3 "$ROOT_DIR/test/smoke/src/smoke_support.py" json-fields \
     --file "$result_file" server_seq delayed_server_seq
 )
 

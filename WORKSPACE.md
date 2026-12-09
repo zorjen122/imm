@@ -8,9 +8,9 @@
 
 ```bash
 ./scripts/build-server.sh
-ctest --test-dir build/imm-server --output-on-failure
-python3 -m compileall -q scripts/smoke/src
-bash -n scripts/smoke/*.sh
+ctest --test-dir build/server --output-on-failure
+python3 -m compileall -q test/smoke/src
+bash -n test/smoke/*.sh
 git diff --check
 ```
 
@@ -27,13 +27,13 @@ git diff --check
 服务就绪后，在第二个终端运行跨节点 smoke：
 
 ```bash
-./scripts/smoke/smoke-multi-chat.sh
+./test/smoke/smoke-multi-chat.sh
 ```
 
 ### 测试目录
 
-`server/test/unit/` 保留配置、传输安全配置、协议校验、I/O 背压和文件存储等关键单元测试，统一通过 CTest 运行。
-`server/test/integrated/` 仅作占位，暂不维护集成用例；跨服务验证使用上述 `scripts/smoke/` 流程。
+`test/unit/` 保留配置、传输安全配置、协议校验、I/O 背压和文件存储等关键单元测试，统一通过 CTest 运行。
+`test/integrated/` 仅作占位，暂不维护集成用例；跨服务验证使用上述 `test/smoke/` 流程。
 
 首次使用先运行 `./scripts/install_dependency.sh`；Ubuntu 系统开发包通过 apt 补齐，匹配的 gRPC、Protobuf、Abseil、RE2、MariaDB 和 Seastar
 默认安装在 `$HOME/.local/imm`。

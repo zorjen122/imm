@@ -10,7 +10,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<EOF
-Usage: ./scripts/smoke/smoke-gateway-message.sh
+Usage: ./test/smoke/smoke-gateway-message.sh
 
 Start the multi-node stack first:
   ./scripts/init-mysql.sh
@@ -53,7 +53,7 @@ fi
 : "${MESSAGE_B_PORT:=50056}"
 : "${EXPECTED_GATEWAY_MESSAGE_LINKS:=4}"
 
-python3 "$ROOT_DIR/scripts/smoke/src/smoke_support.py" check-tcp \
+python3 "$ROOT_DIR/test/smoke/src/smoke_support.py" check-tcp \
   "gateway A" "$GATEWAY_A_HOST" "$GATEWAY_A_PORT" \
   "gateway B" "$GATEWAY_B_HOST" "$GATEWAY_B_PORT"
 
@@ -124,10 +124,10 @@ GATEWAY_B_PORT="$GATEWAY_B_PORT" GATEWAY_A_ID="$GATEWAY_A_ID" \
 GATEWAY_B_ID="$GATEWAY_B_ID" GATE_URL="$GATE_URL" \
 IMM_REDIS_HOST="$IMM_REDIS_HOST" IMM_REDIS_PORT="$IMM_REDIS_PORT" \
 IMM_REDIS_PASSWORD="$IMM_REDIS_PASSWORD" RESULT_FILE="$result_file" \
-python3 "$ROOT_DIR/scripts/smoke/src/smoke_gateway_message.py"
+python3 "$ROOT_DIR/test/smoke/src/smoke_gateway_message.py"
 
 read -r message_id conversation_seq < <(
-  python3 "$ROOT_DIR/scripts/smoke/src/smoke_support.py" json-fields \
+  python3 "$ROOT_DIR/test/smoke/src/smoke_support.py" json-fields \
     --file "$result_file" messageId conversationSeq
 )
 

@@ -6,11 +6,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # 为工具链提供编译数据库
 add_compile_definitions(FMT_CONSTEVAL=constexpr)
 find_package(fmt REQUIRED)
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
 include(ImmProto)
 
 option(BUILD_TESTING "Build tests" ON)
-option(BUILD_DEMOS "Build demo programs" OFF)
 
 if(BUILD_TESTING)
     enable_testing()
@@ -24,5 +23,5 @@ add_subdirectory(gateway)
 add_subdirectory(state)
 
 if(BUILD_TESTING)
-    add_subdirectory(test)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../test" "${CMAKE_CURRENT_BINARY_DIR}/test")
 endif()

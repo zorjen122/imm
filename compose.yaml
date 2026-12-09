@@ -12,7 +12,7 @@ services:
     <<: *imm-service
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: Dockerfile
     command: [/opt/imm/bin/state, --log_level, info, --memory, 256M, --overprovisioned]
     environment:
       IMM_CONFIG: /etc/imm/services.yaml

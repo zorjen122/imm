@@ -78,12 +78,12 @@ at `127.0.0.1:8090`.
 ## Verify
 
 ```bash
-ctest --test-dir build/imm-server --output-on-failure
-./scripts/smoke/smoke-base.sh
+ctest --test-dir build/server --output-on-failure
+./test/smoke/smoke-base.sh
 ```
 
 The smoke command requires the local services above. With the cluster running,
-use `./scripts/smoke/smoke-multi-chat.sh` to verify cross-node messaging.
+use `./test/smoke/smoke-multi-chat.sh` to verify cross-node messaging.
 
 ## Guides
 

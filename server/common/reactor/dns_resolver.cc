@@ -81,6 +81,7 @@ void dns_resolver::retire(int fd)
     }
     auto watch = std::move(found->second);
     _watches.erase(found);
+    // c-ares 的读写兴趣同时清零表示它正在关闭此 socket；stop 会 shutdown 同一 socket 并等待监控退出。
     _retired.push_back(watch->stop().then([watch] {}));
 }
 void dns_resolver::socket_state(void* state, ares_socket_t fd, int read, int write)

@@ -36,15 +36,15 @@ JOBS=8 ./scripts/build-server.sh
 ## 基本验证
 
 ```bash
-ctest --test-dir build/imm-server --output-on-failure
+ctest --test-dir build/server --output-on-failure
 ```
 
 服务启动后，另开终端执行：
 
 ```bash
-./scripts/smoke/smoke-base.sh
+./test/smoke/smoke-base.sh
 # 双节点拓扑
-./scripts/smoke/smoke-multi-chat.sh
+./test/smoke/smoke-multi-chat.sh
 ```
 
 smoke 会使用测试账号并写入数据。

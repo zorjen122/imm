@@ -46,6 +46,7 @@ void redis_connection::cleanup(void* state)
     auto& self = *static_cast<redis_connection*>(state);
     self._context = nullptr;
     self._timer.cancel();
+    // hiredis 正在销毁连接，stop 可 shutdown 同一 socket 并等待所有就绪任务退出。
     self._stopped.emplace(self._watch->stop());
 }
 seastar::future<> redis_connection::connect(std::string numeric_ip, uint16_t port)

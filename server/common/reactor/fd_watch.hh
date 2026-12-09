@@ -12,7 +12,7 @@
 namespace imm::io
 {
 // 原 socket 由协议库拥有；dup 出的描述符只交给 reactor 监控就绪，不负责协议读写。
-// close 副本可撤销监控且不关闭原描述符；shutdown 则会影响同一个 socket，不能用于此目的。
+// stop() 只能在协议库关闭该 socket 时调用，因为 shutdown 会影响原 socket。
 class fd_watch : public std::enable_shared_from_this<fd_watch>
 {
     seastar::pollable_fd _fd;
@@ -78,11 +78,12 @@ class fd_watch : public std::enable_shared_from_this<fd_watch>
         _closing = true;
         _changed[0].broadcast();
         _changed[1].broadcast();
-        // broadcast 唤醒尚未启用的方向，close 唤醒已在等待 fd 就绪的方向；
-        // 两类等待全部结束后才能销毁捕获了协议库状态的回调。
-        _fd.close();
+        // shutdown 唤醒已提交到 reactor 的就绪等待；保留 pollable_fd 到所有
+        // 等待完成，避免 io_uring 完成事件引用已释放的 pollable_fd_state。
+        _fd.shutdown(SHUT_RDWR);
         co_await seastar::when_all_succeed(_tasks.begin(), _tasks.end());
         _tasks.clear();
+        _fd.close();
     }
 };
 

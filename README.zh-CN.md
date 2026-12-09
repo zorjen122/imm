@@ -60,12 +60,12 @@ MySQL 需要提前运行。
 ## 验证
 
 ```bash
-ctest --test-dir build/imm-server --output-on-failure
-./scripts/smoke/smoke-base.sh
+ctest --test-dir build/server --output-on-failure
+./test/smoke/smoke-base.sh
 ```
 
 smoke 需要先启动上述本地服务。双节点拓扑启动后，可运行
-`./scripts/smoke/smoke-multi-chat.sh` 验证跨节点消息链路。
+`./test/smoke/smoke-multi-chat.sh` 验证跨节点消息链路。
 
 ## 使用文档
 
