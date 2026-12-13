@@ -91,5 +91,6 @@ The following guides are currently in Chinese:
 
 - [Server setup](docs/requirements.zh-CN.md)
 - [Configuration](docs/configuration.zh-CN.md)
+- [Protocol wiki](docs/protocol.zh-CN.md)
 - [Standalone client tests](benchmark/README.zh-CN.md): Gateway, State, Message and File checks
 - [Server capabilities and verification](docs/verification.zh-CN.md)

@@ -71,5 +71,6 @@ smoke 需要先启动上述本地服务。双节点拓扑启动后，可运行
 
 - [服务端依赖与启动](docs/requirements.zh-CN.md)
 - [配置说明](docs/configuration.zh-CN.md)
+- [协议 Wiki](docs/protocol.zh-CN.md)
 - [独立客户端测试](benchmark/README.zh-CN.md)：Gateway、State、Message 和 File 测试
 - [服务端能力与验证状态](docs/verification.zh-CN.md)
