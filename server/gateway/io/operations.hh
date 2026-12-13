@@ -45,8 +45,8 @@ struct clear_session {
     gateway::SessionLease route;
     size_t byte_size() const { return route.ByteSizeLong(); }
 };
-// 发送操作只负责准入及排队，消费者不会为等待远端业务结果长期占用执行槽。
-// 业务拿到 ticket 后自行等待 result，在途额度由 driver 的 pending 表持有。
+// 将命令放入 Message 流的发送队列后，I/O 消费者随即返回 ticket，可以继续接下一项。
+// 等待远端回复由业务协程负责。在此期间，driver 的在途表保留完成通知和请求额度。
 struct command_ticket {
     seastar::future<gateway::CommandResult> result;
 };

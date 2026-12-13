@@ -5,8 +5,9 @@
 
 namespace imm::message_route
 {
-// Gateway 与 Message 共用确定性散列；不能用实现相关的 std::hash 约定端口。
-// 调用前须验证 shard_count > 0，端口范围及实际 Message shard 数另行校验。
+// Gateway 用此函数选择 Message 的监听端口，Message 用它校验流到达的 shard。
+// 两端用相同的散列算法，给定相同的 Gateway ID 和 shard 数就能独立得到相同结果。
+// 调用方须先保证 shard_count 大于 0，并另行校验端口范围。
 inline unsigned owner_shard(std::string_view gateway_id, unsigned shard_count)
 {
     assert(shard_count > 0);

@@ -11,6 +11,8 @@ namespace imm::gate_protocol
 struct http_result {
     unsigned status{200};
     std::string body;
+    int error{};
+    std::string_view error_stage;
 };
 struct scheduling_groups {
     seastar::scheduling_group protocol;
@@ -38,5 +40,5 @@ int decode(std::string_view body, gate_api::sign_up_request& request);
 int decode(std::string_view body, gate_api::reset_password_request& request);
 std::string encode(const google::protobuf::Message& response);
 seastar::future<http_result> dispatch(const route& route_endpoint, gate_transaction::service& service, std::string body,
-                                      seastar::scheduling_group transaction_group);
+                                      seastar::scheduling_group transaction_group, unsigned long request_id);
 } // namespace imm::gate_protocol

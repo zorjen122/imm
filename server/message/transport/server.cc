@@ -170,6 +170,11 @@ void server::register_stream(stream& source, const gateway::RegisterGateway& reg
         (!_options.mtls ||
          std::ranges::find(source._peer_identities, registration.gateway_id()) != source._peer_identities.end());
     if (!valid) {
+        LOG_WARN(logger,
+                 "[message/stream] Rejected Gateway registration; closing stream gateway={} "
+                 "gateway_shard={} message_shard={} protocol_version={} already_registered={} stopping={}",
+                 registration.gateway_id(), registration.shard_id(), seastar::this_shard_id(),
+                 registration.protocol_version(), source._registered, _stopping);
         source.stop();
         return;
     }
@@ -177,8 +182,11 @@ void server::register_stream(stream& source, const gateway::RegisterGateway& reg
     source._route.instance_id = registration.instance_id();
     source._route.shard_id = registration.shard_id();
     const stream_key key{source._route.gateway_id, source._route.instance_id, source._route.shard_id};
+    // 以 Gateway 节点、进程实例和 shard 为键。若同一个 shard 重连，键保持不变，
+    // Message 用每条流独有的 token 区分新旧两条流。
     if (const auto current = _registered.find(key); current != _registered.end()) {
-        // 先替换索引，再取消旧流。旧 OnDone 只会移除自己的 token。
+        // 先将键指向新流的 token，再取消旧流。后续推送按该键查到的是新流。
+        // 旧流退出时只删除仍指向自己 token 的索引，因此这一项会保留下来。
         const auto old = current->second;
         current->second = source._route.token;
         _streams.at(old)->stop();
@@ -192,7 +200,7 @@ void server::register_stream(stream& source, const gateway::RegisterGateway& reg
     result->set_message_node_id(_options.node_id);
     result->set_stream_epoch(registration.stream_epoch());
     source.enqueue(std::move(response));
-    LOG_INFO(logger, "[message/stream] Gateway 流已注册 gateway={} gateway_shard={} message_shard={}",
+    LOG_INFO(logger, "[message/stream] Gateway stream registered gateway={} gateway_shard={} message_shard={}",
              registration.gateway_id(), registration.shard_id(), seastar::this_shard_id());
 }
 seastar::future<> server::process(std::shared_ptr<stream> source, gateway::GatewayToMessageFrame frame)
@@ -213,7 +221,16 @@ seastar::future<> server::process(std::shared_ptr<stream> source, gateway::Gatew
         source->enqueue(std::move(response));
     } else if (frame.has_command()) {
         _command(source->_route, std::move(*frame.mutable_command()));
-    } else if (!frame.has_client_forward_ack()) {
+    } else if (frame.has_client_forward_ack()) {
+        const auto& ack = frame.client_forward_ack();
+        if (ack.status() == gateway::CLIENT_FORWARD_STATUS_BACKPRESSURED) {
+            LOG_WARN(logger, "[message/delivery] Gateway reported client push backpressure forward_id={} gateway={}",
+                     ack.forward_id(), source->_route.gateway_id);
+        } else {
+            LOG_DEBUG(logger, "[message/delivery] Received Gateway push result forward_id={} gateway={} status={}",
+                      ack.forward_id(), source->_route.gateway_id, gateway::ClientForwardStatus_Name(ack.status()));
+        }
+    } else {
         source->stop();
     }
     if (!source->_stopping) {
@@ -223,6 +240,9 @@ seastar::future<> server::process(std::shared_ptr<stream> source, gateway::Gatew
 void server::on_grpc_done(stream& source)
 {
     if (source._registered) {
+        LOG_INFO(logger,
+                 "[message/stream] Gateway stream ended gateway={} instance={} gateway_shard={} message_shard={}",
+                 source._route.gateway_id, source._route.instance_id, source._route.shard_id, seastar::this_shard_id());
         const stream_key key{source._route.gateway_id, source._route.instance_id, source._route.shard_id};
         const auto current = _registered.find(key);
         if (current != _registered.end() && current->second == source._route.token) {
@@ -237,6 +257,7 @@ bool server::reply(const stream_route& route, gateway::MessageToGatewayFrame fra
         return false;
     }
     const auto found = _registered.find({route.gateway_id, route.instance_id, route.shard_id});
+    // 命令结果要发回提交它的流。即使新流注册到同一个键，也不能接收旧流的结果。
     if (found == _registered.end() || found->second != route.token) {
         return false;
     }
@@ -244,7 +265,8 @@ bool server::reply(const stream_route& route, gateway::MessageToGatewayFrame fra
         _streams.at(found->second)->enqueue(std::move(frame));
         return true;
     } catch (const io::overloaded&) {
-        // 无法交付命令结果时关闭流，使 Gateway 的在途请求得到失败，而非永久等待。
+        // 结果因写额度不足而无法入队。关闭流会让 Gateway 结束这条流上的请求等待，
+        // 避免它在连接仍存活时一直等这份已无法发送的结果。
         _streams.at(found->second)->stop();
         return false;
     } catch (const io::stopped&) {
@@ -264,7 +286,8 @@ gateway::ClientForwardStatus server::forward(gateway::SessionLease lease, gatewa
     *frame.mutable_client_forward() = std::move(envelope);
     try {
         _streams.at(found->second)->enqueue(std::move(frame));
-        // 仅代表本 Message shard 接受发送；客户端送达状态仍由 ACK/数据库同步决定。
+        // 这里只完成 Message 侧的流入队。Gateway 稍后会报告是否接受转发。
+        // 客户端回执走另一条路径，由 Message 更新会话进度。
         return gateway::CLIENT_FORWARD_STATUS_QUEUED;
     } catch (const io::overloaded&) {
         return gateway::CLIENT_FORWARD_STATUS_BACKPRESSURED;

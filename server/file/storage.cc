@@ -1,4 +1,5 @@
 #include "storage.hh"
+#include "Logger.h"
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/file.hh>
@@ -49,7 +50,8 @@ seastar::future<std::string> sha256(seastar::file& file, uint64_t size)
             throw std::runtime_error("cannot hash file");
         }
         offset += bytes.size();
-        // SHA 是 CPU 工作，每次只处理 64 KiB；已有就绪任务时让出 reactor。
+        // 摘要计算占用 CPU。如果连续处理大文件，同一 shard 上的其他请求要等很久。
+        // 每块处理完都给调度器一次机会，有需要时让其他任务先运行。
         co_await seastar::coroutine::maybe_yield();
     }
     std::string digest(32, '\0');
@@ -60,7 +62,8 @@ seastar::future<std::string> sha256(seastar::file& file, uint64_t size)
     }
     co_return digest;
 }
-// 无论业务、读写还是校验异常，均等待 close；不把未关闭的 DMA 文件留给析构处理。
+// 打开成功后由 do_with 持有文件。读写或校验的 future 完成后，再等待 close()。
+// 操作失败时也会走这个关闭步骤。
 template <typename Function> auto with_file(std::string path, seastar::open_flags flags, Function function)
 {
     return seastar::open_file_dma(path, flags).then([function = std::move(function)](seastar::file file) mutable {
@@ -79,7 +82,8 @@ seastar::future<> append(seastar::file& file, uint64_t offset, std::string_view 
     const auto end = (offset + data.size() + alignment - 1) / alignment * alignment;
     auto buffer = seastar::temporary_buffer<char>::aligned(file.memory_dma_alignment(), end - begin);
     std::memset(buffer.get_write(), 0, buffer.size());
-    // 现有最后一页可能未对齐；先保留该页前缀，再追加新字节，不能以填零覆盖旧数据。
+    // DMA 要求写入起点按块对齐。若续传偏移落在块中间，就从该块起点重新写。
+    // 先把该块前面已经上传的字节读回来，和新字节一起写，保留旧内容。
     if (begin < offset) {
         auto prefix = co_await read_range(file, begin, offset - begin);
         if (prefix.size() != offset - begin) {
@@ -92,7 +96,7 @@ seastar::future<> append(seastar::file& file, uint64_t offset, std::string_view 
     if (written != buffer.size()) {
         throw std::runtime_error("short file write");
     }
-    // DMA 尾页补齐只属于物理写入要求；协议的恢复偏移必须仍然等于实际文件字节数。
+    // 最后一块可能为了对齐多写了零。裁掉补齐部分，让下次读取文件大小时能得到真正的续传偏移。
     co_await file.truncate(offset + data.size());
 }
 seastar::future<std::string> write_and_hash(seastar::file& file, const ::file::UploadRequest& request, uint64_t current,
@@ -114,6 +118,8 @@ seastar::future<::file::UploadResponse> storage::upload(::file::UploadRequest re
     const auto object = (_root / object_key(request.user_id(), request.file().file_id())).string();
     const auto partial = object + ".part";
     co_await seastar::recursive_touch_directory((_root / std::to_string(request.user_id())).string());
+    // 客户端可能在上传完成后没收到响应。如果正式文件已经存在，核对长度和校验值。
+    // 两者一致就回复上传完成，存在差异则拒绝这次请求并保留正式文件。
     if (const auto completed = co_await file_size(object)) {
         const auto digest = co_await with_file(object, seastar::open_flags::ro,
                                                [size = *completed](seastar::file& file) { return sha256(file, size); });
@@ -126,6 +132,8 @@ seastar::future<::file::UploadResponse> storage::upload(::file::UploadRequest re
         co_return response;
     }
     const auto current = (co_await file_size(partial)).value_or(0);
+    // 请求偏移与临时文件大小不一致时，本次先返回服务端已有的写入位置。
+    // 如果客户端从更早的位置重发了数据，先核对重叠字节。内容不一致时直接拒绝请求。
     if (static_cast<uint64_t>(request.offset()) != current) {
         if (static_cast<uint64_t>(request.offset()) < current && !request.data().empty()) {
             const auto count = std::min<uint64_t>(request.data().size(), current - request.offset());
@@ -140,6 +148,9 @@ seastar::future<::file::UploadResponse> storage::upload(::file::UploadRequest re
         response.set_status(::file::PARTIAL);
         response.set_next_offset(current);
         response.set_message("upload offset differs from stored progress");
+        LOG_DEBUG(logger,
+                  "[file/upload] Resuming from stored offset uid={} file_id={} requested_offset={} next_offset={}",
+                  request.user_id(), request.file().file_id(), request.offset(), current);
         co_return response;
     }
     if (current > static_cast<uint64_t>(request.file().file_size()) ||
@@ -156,7 +167,10 @@ seastar::future<::file::UploadResponse> storage::upload(::file::UploadRequest re
             response.set_message("file sha256 mismatch");
             co_return response;
         }
+        // 下载只查正式文件名。数据写完且摘要校验通过后，再把临时文件改为正式名称。
         co_await seastar::rename_file(partial, object);
+        LOG_DEBUG(logger, "[file/upload] Verified checksum and finalized object uid={} file_id={} bytes={}",
+                  request.user_id(), request.file().file_id(), next);
         response.set_status(::file::SUCCESS);
     } else {
         response.set_status(::file::PARTIAL);

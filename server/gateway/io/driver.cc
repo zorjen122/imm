@@ -93,6 +93,8 @@ seastar::future<state::MessageTopology> driver::fetch_grpc_topology()
     }
     co_return response;
 }
+// 每轮从 State 获取完整节点列表，对照本 shard 已有的流执行增删或替换。
+// State 请求失败时保留当前流，下一轮再尝试刷新。
 seastar::future<> driver::grpc_control()
 {
     uint64_t heartbeat{};
@@ -110,12 +112,19 @@ seastar::future<> driver::grpc_control()
                     continue;
                 }
                 retained.insert(node.node_id());
+                // Message 的各 shard 监听连续端口。同一 Gateway 节点上的所有 shard
+                // 都用 Gateway ID 计算目标端口，Message 因此能在固定 shard 上查到这些流。
                 const auto port = static_cast<uint16_t>(
                     node.port() + message_route::owner_shard(_options.gateway_id, node.shard_count()));
                 auto found = _message_links.find(node.node_id());
                 if (found != _message_links.end() &&
                     (found->second->finished() || found->second->address().host != node.host() ||
                      found->second->address().port != port)) {
+                    LOG_INFO(logger,
+                             "[gateway/topology] Replacing Message stream message={} shard={} old_address={}:{} "
+                             "new_address={}:{} previous_stream_finished={}",
+                             node.node_id(), seastar::this_shard_id(), found->second->address().host,
+                             found->second->address().port, node.host(), port, found->second->finished());
                     co_await found->second->close();
                     _message_links.erase(found);
                     found = _message_links.end();
@@ -130,6 +139,10 @@ seastar::future<> driver::grpc_control()
             }
             for (auto current = _message_links.begin(); current != _message_links.end();) {
                 if (!retained.contains(current->first)) {
+                    LOG_INFO(logger,
+                             "[gateway/topology] Closing Message stream because node is no longer active "
+                             "message={} shard={}",
+                             current->first, seastar::this_shard_id());
                     co_await current->second->close();
                     current = _message_links.erase(current);
                 } else {
@@ -156,6 +169,10 @@ seastar::future<> driver::grpc_control()
             try {
                 link->enqueue(std::move(frame));
             } catch (const io::overloaded&) {
+                LOG_WARN(logger,
+                         "[gateway/stream] Skipped heartbeat because stream write budget is exhausted "
+                         "message={} shard={}",
+                         id, seastar::this_shard_id());
             }
         }
         try {
@@ -183,6 +200,8 @@ message_link& driver::select_grpc_link(int64_t conversation_id)
         if (!link->healthy()) {
             continue;
         }
+        // 有会话 ID 时，给每个健康节点算一个分数并取最高分。健康节点集合不变时，选路结果相同。
+        // 无会话 ID 时，按当前在途命令数分流。
         if (conversation_id > 0) {
             const auto score = std::hash<std::string>{}(std::to_string(conversation_id) + ":" + id);
             if (!selected || score > highest) {
@@ -205,16 +224,27 @@ void driver::on_grpc_frame(message_link& link, gateway::MessageToGatewayFrame fr
         return;
     }
     if (frame.has_command_result()) {
+        // 客户端可能已经退出，或者原流已被替换。只有仍在等待、且来自原流的结果才交给请求协程。
+        // 通过客户端请求的 ID，得以得到 pending 元素，进而能设置 promise 的值，以此恢复挂起的协程及转发到客户端。
         auto found = _pending.find(frame.command_result().request_id());
         if (found == _pending.end() || found->second.link != &link) {
+            LOG_DEBUG(logger,
+                      "[gateway/command] Ignored Message result without a matching pending command "
+                      "message={} correlation_id={}",
+                      link.node_id(), frame.command_result().request_id());
             return;
         }
         auto node = _pending.extract(found);
         link.remove_inflight();
         auto response = std::move(*frame.mutable_command_result());
+        LOG_DEBUG(logger,
+                  "[gateway/command] Received Message result message={} correlation_id={} api_error={} retryable={}",
+                  link.node_id(), response.request_id(), response.error(), response.retryable());
         response.set_request_id(node.mapped().client_request_id);
         node.mapped().completion.set_value(std::move(response));
     } else if (frame.has_client_forward()) {
+        // 这里回给 Message 的只是 Gateway 的处理结果，例如已加入客户端写队列。
+        // 客户端是否收到推送，要等它另行发送投递确认。
         const auto status = _forward(frame.client_forward());
         gateway::GatewayToMessageFrame ack;
         auto* result = ack.mutable_client_forward_ack();
@@ -228,8 +258,8 @@ void driver::on_grpc_frame(message_link& link, gateway::MessageToGatewayFrame fr
 }
 void driver::on_grpc_done(message_link& link)
 {
-    // 断流只完成属于此实例的请求；已写出的命令结果未知，不统一自动重放业务操作。
-    // 客户端得到可重试依赖错误后，仍须遵循具体业务的原有幂等键约束。
+    // 给仍在等这条流回复的命令返回依赖错误。其他流上的请求继续等待各自的结果。
+    // Message 可能在断流前已提交写入，调用方须按该操作的幂等约定决定能否重试。
     for (auto entry = _pending.begin(); entry != _pending.end();) {
         if (entry->second.link == &link) {
             entry->second.completion.set_exception(std::runtime_error("Message stream closed before result"));
@@ -249,6 +279,7 @@ seastar::future<command_ticket> driver::execute(send_command operation)
     auto& link = select_grpc_link(operation.command.conversation_id());
     auto units = _pending_budget.acquire(operation.command.ByteSizeLong());
     const auto client_id = operation.command.request_id();
+    // 客户端请求 ID 只在本连接内使用。加上连接 ID 后才能在共享流上区分不同客户端的请求。
     const auto correlation = operation.command.connection_id() + ":" + client_id;
     if (_pending.contains(correlation)) {
         throw io::overloaded();
@@ -258,10 +289,15 @@ seastar::future<command_ticket> driver::execute(send_command operation)
     auto result = pending.completion.get_future();
     gateway::GatewayToMessageFrame frame;
     *frame.mutable_command() = std::move(operation.command);
-    // 先申请并排队，成功后登记 promise；StartWrite 的完成事件不会在此处重入协议回调。
+    // 排队成功后才登记等待项，避免发送预算不足时留下没人完成的 promise。
+    // 这两步在同一个 shard 上连续执行，登记完成前不会处理 Message 的回包。
     link.enqueue(std::move(frame));
     _pending.emplace(correlation, std::move(pending));
     link.add_inflight();
+    LOG_DEBUG(logger,
+              "[gateway/command] Queued command for Message; waiting for result request_id={} correlation_id={} "
+              "message={} shard={} in_flight={}",
+              client_id, correlation, link.node_id(), seastar::this_shard_id(), link.inflight());
     co_return command_ticket{std::move(result)};
 }
 seastar::future<endpoint> driver::discover_redis_master()
@@ -399,6 +435,8 @@ seastar::future<bool> driver::execute(register_device operation)
     auto reply = co_await mysql_query("SELECT uid FROM devices WHERE deviceId = ? LIMIT 1", std::move(parameters));
     co_return reply.row.size() == 1 && std::stoll(reply.row[0]) == operation.uid;
 }
+// 在线记录按用户和设备保存。Redis 脚本一次完成代数递增、在线记录替换和设备索引更新，
+// 并返回上一条记录，便于 Gateway 找到同一进程里需要关闭的旧连接。
 seastar::future<bound_session> driver::execute(bind_session operation)
 {
     const auto& route = operation.route;
@@ -431,6 +469,7 @@ return {tostring(generation),previous}
     }
     co_return result;
 }
+// 连接只有在 Redis 里仍对应当前代数和连接身份时才能续期，旧连接无法延长新连接的在线记录。
 seastar::future<bool> driver::execute(refresh_session operation)
 {
     const auto& route = operation.route;
@@ -457,6 +496,8 @@ return 1
     check_reply(reply.type == REDIS_REPLY_INTEGER);
     co_return reply.integer == 1;
 }
+// 上一条连接可能在设备重新登录后才退出。若 Redis 里的记录仍属于退出的连接，
+// 就删除记录并移除设备索引。若记录已被新连接替换，两项都保留。
 seastar::future<> driver::execute(clear_session operation)
 {
     const auto& route = operation.route;

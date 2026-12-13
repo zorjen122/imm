@@ -20,7 +20,7 @@ seastar::future<db::UserInfo::Ptr> mysql_store::execute(get_user_info operation)
 
     auto result = (co_await query("SELECT * FROM userInfo WHERE uid = ?", parameters(uid)));
     if (!(result.rows.size() > 0)) {
-        LOG_DEBUG(logger, "Mysql指令调用的结果集为空");
+        LOG_DEBUG(logger, "MySQL operation returned an empty result set");
         co_return nullptr;
     }
     auto row = result.first_row();
@@ -40,7 +40,7 @@ seastar::future<db::Friend::FriendGroup> mysql_store::execute(get_friend_list op
         parameters(uid, uid, uid, uid)));
 
     if (!(result.rows.size() > 0)) {
-        LOG_DEBUG(logger, "Mysql指令调用的结果集为空");
+        LOG_DEBUG(logger, "MySQL operation returned an empty result set");
         co_return nullptr;
     }
 
@@ -135,6 +135,8 @@ seastar::future<db::MessageAcceptResult> mysql_store::execute(accept_direct_text
             R"(INSERT IGNORE INTO conversationUserStates (conversationId, uid, joinedSeq) VALUES (?, ?, 1), (?, ?, 1))",
             parameters(accepted.conversationId, sender_id, accepted.conversationId, receiver_id)));
 
+        // 先锁住会话行再分配序号，同一会话的另一笔发送事务必须等这把锁释放。
+        // 这里把更新 latestSeq 和插入消息放在同一笔事务里，插入失败时序号也不会提交。
         auto sequence_result =
             (co_await query(R"(SELECT latestSeq FROM conversations WHERE conversationId = ? FOR UPDATE)",
                             parameters(accepted.conversationId)));
@@ -146,6 +148,8 @@ seastar::future<db::MessageAcceptResult> mysql_store::execute(accept_direct_text
             co_return accepted;
         }
 
+        // 客户端可能没有收到上一次发送结果。用发送者和客户端消息 ID 查旧记录，
+        // 只有会话、目标、类型和内容都相同，才返回原消息及序号。
         auto duplicate_result = (co_await query(
             R"(SELECT m.messageId,
                                       m.conversationId,
@@ -433,6 +437,8 @@ seastar::future<db::ConversationSyncResult> mysql_store::execute(sync_conversati
     const int64_t joined_seq = field<int64_t>(member_row[1]);
     const int64_t left_seq = field<int64_t>(member_row[2]);
     sync.conversationType = field<int>(member_row[3]);
+    // 本页只取客户端游标之后、且序号不早于入群时第一条可见消息的记录。
+    // 本页上界使用本次成员校验查到的 latestSeq，随后新写入的消息留给下一次拉取。
     const int64_t effective_after = std::max(after_seq, joined_seq - 1);
     auto result = (co_await query(
         R"(SELECT m.messageId,
@@ -537,6 +543,8 @@ seastar::future<db::ConversationAckResult> mysql_store::execute(acknowledge_conv
         acknowledged.readStateChanged =
             direct_recipient && status == Message::Status::READ && field<int>(owner_row[3]) < Message::Status::READ;
 
+        // 单聊只有接收方能更新消息行上的送达和已读状态。用户游标与设备游标分别保存。
+        // 用 GREATEST 保持进度单调，迟到或重复的回执不会把游标往回拨。
         if (direct_recipient) {
             (co_await query(
                 R"(UPDATE messages SET readDateTime = CASE WHEN ? = 3 AND (status < 3 OR readDateTime IS NULL OR readDateTime = '') THEN ? ELSE readDateTime END, status = GREATEST(status, ?) WHERE messageId = ?)",
@@ -568,7 +576,7 @@ seastar::future<db::FriendApply::FriendApplyGroup> mysql_store::execute(get_frie
     auto result = (co_await query(f, parameters(STATUS, from)));
     if (!(result.rows.size() > 0)) {
         // log...
-        LOG_DEBUG(logger, "Mysql指令调用的结果集为空");
+        LOG_DEBUG(logger, "MySQL operation returned an empty result set");
         co_return nullptr;
     }
     FriendApply::FriendApplyGroup friend_apply_group(new std::vector<FriendApply::Ptr>());
@@ -714,6 +722,7 @@ seastar::future<db::GroupOperationResult> mysql_store::execute(reply_group_join 
         }
         (co_await query(R"(DELETE FROM groupApplys WHERE groupId = ? AND requestorUid = ?)",
                         parameters(group_id, requestor_uid)));
+        // 入群时把可见起点设为当时的 latestSeq + 1，历史同步用它限制能返回的消息。
         if (accept) {
             (co_await query(R"(INSERT INTO groupMembers (groupId, uid, joinTime) VALUES (?, ?, ?))",
                             parameters(group_id, requestor_uid, now)));

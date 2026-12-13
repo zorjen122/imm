@@ -6,7 +6,8 @@
 
 namespace imm::file_service
 {
-// 由对象 owner 调用；调用方须将同一 key 的完整请求串行化。函数完成前关闭所有文件句柄。
+// 由拥有对象的 shard 调用。同一个用户和文件 ID 的请求必须逐个完成，避免同时修改临时文件。
+// 每次操作返回前会关闭本次打开的文件。
 class storage
 {
     std::filesystem::path _root;

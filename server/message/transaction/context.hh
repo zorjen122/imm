@@ -9,8 +9,8 @@ struct delivery {
     protocol::Packet packet;
     std::string excluded_device_id;
 };
-// 根请求协程持有上下文直至响应及后续投递结束；处理器只暂存推送，
-// 不因提交后的路由失效或背压把已经成功的数据库操作改成失败。
+// 一次命令的上下文由处理该命令的协程持有，直到回复和在线投递都结束。
+// 业务处理器只把待推送的数据放进 deliveries。命令结果和推送结果在随后分别处理。
 struct request_context {
     message_transport::stream_route origin;
     gateway::CommandEnvelope command;

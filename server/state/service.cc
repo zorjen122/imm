@@ -53,8 +53,8 @@ seastar::future<> service::execute(unary_call* call, std::function<grpc::Status(
     } catch (const std::exception& error) {
         status = grpc::Status(grpc::StatusCode::INTERNAL, error.what());
     }
-    // 请求及 response 由 gRPC 持有至 OnDone；Finish 之后任务不再访问 call/response。
-    // lifetime 单独保护调度任务，避免 OnDone 先执行时服务已被释放。
+    // gRPC 在 OnDone 时可释放这个 call。应用协程调用 Finish 后就不再读写 call 或响应对象。
+    // 协程有独立的 gate 令牌，即使 OnDone 先执行，服务也要等协程返回后才能析构。
     co_await seastar::with_scheduling_group(_groups.io, [call, status = std::move(status)] { call->Finish(status); });
 }
 grpc::ServerUnaryReactor* service::submit(grpc::CallbackServerContext& context, std::function<grpc::Status()> operation)
@@ -81,6 +81,8 @@ grpc::ServerUnaryReactor* service::PickConnectionGateway(grpc::CallbackServerCon
     return submit(*context, [this, response] {
         const auto count = _options.gateways.size();
         if (count == 0) {
+            LOG_WARN(logger,
+                     "[state/gateway] Gateway selection failed: no gateways configured grpc_status=UNAVAILABLE");
             return grpc::Status(grpc::StatusCode::UNAVAILABLE, "no connection gateway configured");
         }
         const auto start = _next_gateway++ % count;
@@ -92,8 +94,14 @@ grpc::ServerUnaryReactor* service::PickConnectionGateway(grpc::CallbackServerCon
             response->set_ip(node.host);
             response->set_port(node.port);
             response->set_node_id(node.id);
+            LOG_DEBUG(logger, "[state/gateway] Selected active gateway gateway={} port={} shard={}", node.id, node.port,
+                      seastar::this_shard_id());
             return grpc::Status::OK;
         }
+        LOG_WARN(logger,
+                 "[state/gateway] Gateway selection failed: all configured gateways are inactive "
+                 "configured={} grpc_status=UNAVAILABLE",
+                 count);
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "no active connection gateway");
     });
 }

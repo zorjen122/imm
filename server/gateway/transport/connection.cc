@@ -30,15 +30,23 @@ seastar::future<> connection::run()
         while (!_closed) {
             const auto header = co_await _input.read_exactly(sizeof(uint32_t));
             if (header.empty()) {
+                LOG_DEBUG(logger, "[gateway/read] Client closed its input stream connection_id={}", _id);
                 break;
             }
             if (header.size() != sizeof(uint32_t)) {
+                LOG_WARN(logger,
+                         "[gateway/read] Closing connection after incomplete frame header connection_id={} bytes={}",
+                         _id, header.size());
                 break;
             }
             uint32_t encoded{};
             std::memcpy(&encoded, header.get(), sizeof(encoded));
             const auto bytes = ntohl(encoded);
             if (bytes > PROTOCOL_RECV_MSS) {
+                LOG_WARN(logger,
+                         "[gateway/read] Closing connection after oversized frame header connection_id={} "
+                         "frame_bytes={} limit={}",
+                         _id, bytes, PROTOCOL_RECV_MSS);
                 break;
             }
             if (!bytes) {
@@ -46,6 +54,10 @@ seastar::future<> connection::run()
             }
             auto payload = co_await _input.read_exactly(bytes);
             if (payload.size() != bytes) {
+                LOG_WARN(logger,
+                         "[gateway/read] Closing connection after incomplete frame connection_id={} "
+                         "expected_bytes={} received_bytes={}",
+                         _id, bytes, payload.size());
                 break;
             }
             co_await seastar::with_scheduling_group(
@@ -56,7 +68,9 @@ seastar::future<> connection::run()
         }
     } catch (const std::exception& error) {
         if (!_closed) {
-            LOG_DEBUG(logger, "[gateway/read] {}", error.what());
+            LOG_WARN(logger,
+                     "[gateway/read] Closing connection after read or decode failure connection_id={} reason={}", _id,
+                     error.what());
         }
     }
     close();
@@ -97,6 +111,10 @@ void connection::close()
 }
 seastar::future<> connection::process(protocol::ClientRequest request)
 {
+    LOG_DEBUG(logger,
+              "[gateway/request] Received client request connection_id={} request_id={} operation={} "
+              "shard={}",
+              _id, request.request_id(), protocol::Operation_Name(request.operation()), seastar::this_shard_id());
     if (request.operation() != protocol::OP_LOGIN && _uid == 0) {
         error(request, ErrorCodes::AuthenticationRequired);
         co_return;
@@ -106,8 +124,9 @@ seastar::future<> connection::process(protocol::ClientRequest request)
         co_return;
     }
     const auto& route_endpoint = gateway_protocol::route_for(request.operation());
-    // 注册表的分类决定入口调度组；立即控制操作留在 protocol 组，其余进入 transaction。
-    // 先取得 future，规避当前 GCC 对直接 co_await 成员函数指针调用表达式的编译器错误。
+    // 协议注册表为每种操作指定调度组。像 ping 这样的即时控制操作留在 protocol 组，
+    // 普通请求进入 transaction 组，由该组分配 CPU 时间。两组仍在同一个 shard 上运行。
+    // 两个分支都先调用成员函数，再等待返回的 future，以避开 GCC 对组合写法的编译问题。
     if (route_endpoint.mode == gateway_protocol::processing::immediate) {
         auto result = (this->*route_endpoint.handle)(std::move(request));
         co_await std::move(result);
@@ -128,7 +147,8 @@ seastar::future<> connection::login(protocol::ClientRequest request)
     } catch (const io::overloaded&) {
         error(request, ErrorCodes::ResourceExhausted);
     } catch (const std::exception& failure) {
-        LOG_DEBUG(logger, "[gateway/request] dependency failure: {}", failure.what());
+        LOG_ERROR(logger, "[gateway/login] Login dependency failed connection_id={} request_id={} error={}", _id,
+                  request.request_id(), failure.what());
         error(request, ErrorCodes::DependencyUnavailable);
     }
     co_return;
@@ -155,7 +175,16 @@ seastar::future<> connection::quit(protocol::ClientRequest request)
 }
 seastar::future<> connection::acknowledge_request(protocol::ClientRequest request)
 {
-    acknowledge(request.packet().receipt().seq());
+    const auto sequence = request.packet().receipt().seq();
+    if (_reliable.contains(sequence)) {
+        LOG_DEBUG(logger,
+                  "[gateway/delivery] Received client acknowledgement; releasing retry entry connection_id={} "
+                  "sequence={}",
+                  _id, sequence);
+    }
+    acknowledge(sequence);
+    // 上一步按确认序号清除 Gateway 的重试条目。若回执同时带有会话 ID 和会话内序号，
+    // 再转给 Message，让它更新数据库里的送达或已读进度。
     if (request.packet().receipt().conversation_id() > 0 && request.packet().receipt().conversation_seq() > 0) {
         co_await forward(std::move(request));
     }
@@ -169,13 +198,16 @@ seastar::future<> connection::forward(protocol::ClientRequest request)
             _rate_started = now;
         }
         if (_server.config().command_rate_limit && ++_commands > _server.config().command_rate_limit) {
+            LOG_DEBUG(logger, "[gateway/request] Command rate limit exceeded connection_id={} request_id={} limit={}",
+                      _id, request.request_id(), _server.config().command_rate_limit);
             error(request, ErrorCodes::ResourceExhausted);
             co_return;
         }
     }
     try {
         auto permit = _server.transaction().admit(request.ByteSizeLong());
-        // 不等待远端结果，读循环立即继续接收 ACK/后续命令；任务由连接 gate 持有。
+        // 把转发任务交给连接的 gate 后，读循环继续收帧。这样等待 Message 回复的请求
+        // 不会挡住同一连接上的客户端 ACK。断连后，run() 会等待这些转发任务退出。
         auto self = shared_from_this();
         (void)seastar::with_gate(_requests, [self, request = std::move(request), permit = std::move(permit)]() mutable {
             return seastar::with_scheduling_group(
@@ -199,7 +231,10 @@ seastar::future<> connection::process_forward(std::shared_ptr<connection> self, 
     } catch (const io::overloaded&) {
         self->error(request, ErrorCodes::ResourceExhausted);
     } catch (const std::exception& failure) {
-        LOG_DEBUG(logger, "[gateway/command] dependency failure: {}", failure.what());
+        LOG_WARN(logger,
+                 "[gateway/command] Command interrupted by dependency failure connection_id={} request_id={} "
+                 "error={}",
+                 self->_id, request.request_id(), failure.what());
         self->error(request, ErrorCodes::DependencyUnavailable);
     }
 }
@@ -213,6 +248,10 @@ seastar::future<bool> connection::refresh()
     }
     const bool current = co_await _server.transaction().refresh(_uid, _lease);
     if (!current) {
+        LOG_WARN(logger,
+                 "[gateway/session] Closing connection because its lease is no longer current "
+                 "connection_id={} uid={} generation={}",
+                 _id, _uid, _lease.generation());
         close();
         co_return false;
     }
@@ -226,6 +265,12 @@ bool connection::send(std::string envelope)
     }
     if (envelope.size() > PROTOCOL_SEND_MSS || _writes.size() >= max_connection_writes ||
         envelope.size() + sizeof(uint32_t) > max_connection_bytes - _write_bytes) {
+        LOG_WARN(logger,
+                 "[gateway/write] Closing connection because outgoing frame or queue exceeded capacity "
+                 "connection_id={} frame_bytes={} frame_limit={} queued={} queue_limit={} queued_bytes={} "
+                 "queue_byte_limit={}",
+                 _id, envelope.size(), PROTOCOL_SEND_MSS, _writes.size(), max_connection_writes, _write_bytes,
+                 max_connection_bytes);
         close();
         return false;
     }
@@ -243,10 +288,17 @@ bool connection::send(std::string envelope)
             auto self = shared_from_this();
             (void)seastar::with_gate(_writer, [self] {
                 return seastar::with_scheduling_group(self->_server.groups().io, [self] { return self->write_loop(); });
-            }).handle_exception([self](std::exception_ptr) { self->close(); });
+            }).handle_exception([self](std::exception_ptr error) {
+                LOG_WARN(logger,
+                         "[gateway/write] Closing connection after client write failed connection_id={} reason={}",
+                         self->_id, error);
+                self->close();
+            });
         }
         return true;
     } catch (const io::overloaded&) {
+        LOG_WARN(logger, "[gateway/write] Closing connection because shard write budget is exhausted connection_id={}",
+                 _id);
         close();
         return false;
     }
@@ -275,8 +327,8 @@ bool connection::send_reliable(std::string envelope, int64_t sequence)
     }
     auto previous = _reliable.find(sequence);
     if (previous != _reliable.end()) {
-        // 同一序号也可能承载较新的投递状态（例如已读通知），按现有语义替换正文；
-        // 保留条目额度，只调整字节额度，避免替换时临时占用第二个条目。
+        // 同一消息的推送和后续已读通知可能用同一个确认序号。若旧推送仍在等待确认，
+        // 就用新内容替换旧条目。条目数没变，只需调整占用的字节额度。
         const auto old_bytes = previous->second->envelope.size();
         if (envelope.size() > max_connection_bytes - (_reliable_bytes - old_bytes)) {
             close();
@@ -298,8 +350,14 @@ bool connection::send_reliable(std::string envelope, int64_t sequence)
         previous->second->timer.arm(std::chrono::seconds(5));
         return true;
     }
-    if (_closed || _reliable.size() >= max_connection_writes ||
-        envelope.size() > max_connection_bytes - _reliable_bytes) {
+    if (_closed) {
+        return false;
+    }
+    if (_reliable.size() >= max_connection_writes || envelope.size() > max_connection_bytes - _reliable_bytes) {
+        LOG_WARN(logger,
+                 "[gateway/delivery] Closing connection because retry queue capacity is exhausted "
+                 "connection_id={} sequence={} queued={} queued_bytes={} frame_bytes={}",
+                 _id, sequence, _reliable.size(), _reliable_bytes, envelope.size());
         close();
         return false;
     }
@@ -330,10 +388,16 @@ void connection::retry(int64_t sequence)
         return;
     }
     if (entry->second->attempts >= 3) {
+        LOG_WARN(logger,
+                 "[gateway/delivery] No client acknowledgement after final attempt; releasing retry entry "
+                 "connection_id={} sequence={} attempts={}",
+                 _id, sequence, entry->second->attempts);
         acknowledge(sequence);
         return;
     }
     ++entry->second->attempts;
+    LOG_DEBUG(logger, "[gateway/delivery] Retrying unacknowledged push connection_id={} sequence={} attempt={}", _id,
+              sequence, entry->second->attempts);
     const auto envelope = entry->second->envelope;
     if (send(envelope) && !_closed) {
         entry->second->timer.arm(std::chrono::seconds(5));
@@ -354,7 +418,19 @@ void connection::respond(const protocol::ClientRequest& request, protocol::Packe
     response->set_request_id(request.request_id());
     response->set_operation(request.operation());
     *response->mutable_packet() = std::move(packet);
-    send(envelope.SerializeAsString());
+    const auto code = TcpPacketError(response->packet());
+    const bool queued = send(envelope.SerializeAsString());
+    if (code != ErrorCodes::Success) {
+        LOG_WARN(logger,
+                 "[gateway/request] Client response contains an error connection_id={} request_id={} "
+                 "operation={} api_error={} queued={}",
+                 _id, request.request_id(), protocol::Operation_Name(request.operation()), code, queued);
+    } else {
+        LOG_DEBUG(logger,
+                  "[gateway/request] Prepared client response connection_id={} request_id={} operation={} "
+                  "queued={}",
+                  _id, request.request_id(), protocol::Operation_Name(request.operation()), queued);
+    }
 }
 void connection::error(const protocol::ClientRequest& request, int code, std::string message)
 {

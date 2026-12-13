@@ -37,9 +37,9 @@ struct queue_limits {
     unsigned concurrency{4};
 };
 
-// 本 shard 的待执行参数和完成 promise 由队列持有；Backend::execute 的对应重载
-// 返回 future<Operation::result_type>，驱动不得阻塞 reactor。容量不足立即拒绝，
-// 不另建等待入队的调用者列表。销毁前，所有者须关闭准入、中止后端 I/O 并等待 stop()。
+// 同一 shard 上，业务协程用 submit() 把操作参数交给队列，并拿到等待结果的 future。
+// 每个操作类型对应一个 Backend::execute() 重载。驱动必须让等待 I/O 的操作异步挂起。
+// 排队容量不足时立即返回错误。销毁队列前，调用者要停止接收、取消底层 I/O，并等待消费者退出。
 template <typename Backend, typename OperationVariant> class operation_queue;
 
 template <typename Backend, typename... Operations> class operation_queue<Backend, std::variant<Operations...>>
@@ -59,8 +59,8 @@ template <typename Backend, typename... Operations> class operation_queue<Backen
         std::unique_ptr<entry> item;
     };
     seastar::semaphore _bytes;
-    // 这里只使用队列的立即 push/pop；同一 reactor 上没有跨线程争用。
-    // 多消费者通过 condition_variable 等待，不能并发使用仅支持单个等待者的 pop_eventually。
+    // 只有本 shard 的任务访问队列。队列自带的异步 pop 只接受一个等待者，
+    // 因此多个消费者统一等 _ready，醒来后再做立即 pop。
     seastar::queue<pending_job> _pending;
     seastar::condition_variable _ready;
     std::vector<seastar::future<>> _consumers;
@@ -87,16 +87,16 @@ template <typename Backend, typename... Operations> class operation_queue<Backen
     seastar::future<> consume()
     {
         while (true) {
-            // 通知不预留任务；每次恢复后都重新检查条件，检查与 pop 之间不再挂起。
-            // 使用协程原生 when() 等待，避免 wait(predicate) 的 future 续体引入调度间隙。
+            // 通知发出后，队列里的任务可能已被别的消费者取走。
+            // 醒来后若队列仍空就继续等。确认队列有任务后直接取出，中间没有挂起点。
             while (_pending.empty() && _accepting) {
                 co_await _ready.when();
             }
             if (!_accepting) {
                 co_return;
             }
-            // 字节额度只约束待执行项，取出后立即归还；在途操作数量由固定消费者数约束。
-            // item 继续存活到 execute 完成，参数和 promise 不会因出队而失效。
+            // 出队释放的是排队字节额度。业务参数和结果通知随 job 转给执行协程。
+            // 每个消费者要等手里的操作结束才取下一项，所以同时执行的数量由消费者数限制。
             auto pending = _pending.pop();
             pending.bytes.return_all();
             auto item = std::move(pending.item);
@@ -128,8 +128,8 @@ template <typename Backend, typename... Operations> class operation_queue<Backen
             _consumers.push_back(seastar::with_scheduling_group(_group, [this] { return consume(); }));
         }
     }
-    // 成功准入后队列拥有参数；future 向调用者交付有类型的结果或异常，不自动重试。
-    // 消费者在 I/O 组执行，但 co_await 此 future 的业务协程仍在原 shard、原调度组恢复。
+    // 操作参数按值交给队列，调用方随后只需等待 future。如果执行失败，future 会给出对应的异常，
+    // 是否重试由调用方决定。消费者在 I/O 调度组执行，等待结果的调用方在原调度组恢复。
     template <typename Operation>
         requires(std::same_as<Operation, Operations> || ...)
     seastar::future<typename Operation::result_type> submit(Operation operation)
@@ -154,8 +154,8 @@ template <typename Backend, typename... Operations> class operation_queue<Backen
         _ready.signal();
         return result;
     }
-    // 关闭准入，给未执行项交付 stopped，并归还其额度；在途项仍由消费者持有。
-    // 此函数本身不中止传输；所有者须中止后端 I/O，stop() 才能等到消费者全部退出。
+    // 拒绝新请求，并用 stopped 唤醒还在排队的请求。已经开始执行的请求仍由消费者处理。
+    // 调用方应在等待 stop() 前取消底层连接或 RPC，让挂起中的消费者也有机会退出。
     void begin_stop()
     {
         check_owner();

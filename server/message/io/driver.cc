@@ -104,8 +104,8 @@ seastar::future<io::redis_reply> driver::redis_command(std::vector<std::string> 
     std::optional<io::redis_reply> result;
     std::exception_ptr failure;
     try {
-        // 复用主节点连接，但每次操作仍通过 Sentinel 确认主地址。发生切换时先丢弃
-        // 旧连接，避免旧主变为副本后继续接受 GET 而返回过期 lease；不重放已发出的命令。
+        // 连接可以复用，但每次命令前仍向 Sentinel 查询当前主节点。
+        // 旧主切成副本后仍可能回答 GET，却可能返回落后的在线记录。发现地址变化就先关闭旧连接。
         auto address = co_await discover_redis_master();
         if (_redis && (_redis_address->host != address.host || _redis_address->port != address.port)) {
             co_await _redis->close();

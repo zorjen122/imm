@@ -15,23 +15,11 @@
 namespace imm
 {
 
-inline std::string_view logSourceFileName(std::string_view path)
-{
-    const auto separator = path.find_last_of("/\\");
-    return separator == std::string_view::npos ? path : path.substr(separator + 1);
-}
-
-#define LOG_DEBUG(logger, ...)                                                                                         \
-    (spdlog::default_logger_raw()->debug("{}:{}({})\n{}", ::imm::logSourceFileName(__FILE__), __LINE__, __FUNCTION__,  \
-                                         fmt::format(__VA_ARGS__)))
-
-#define LOG_TRACE(logger, ...) (spdlog::default_logger_raw()->trace("{}", fmt::format(__VA_ARGS__)))
-
-#define LOG_INFO(logger, ...) (spdlog::default_logger_raw()->info("{}", fmt::format(__VA_ARGS__)))
-
-#define LOG_WARN(logger, ...) (spdlog::default_logger_raw()->warn("{}", fmt::format(__VA_ARGS__)))
-
-#define LOG_ERROR(logger, ...) (spdlog::default_logger_raw()->error("{}", fmt::format(__VA_ARGS__)))
+#define LOG_DEBUG(logger, ...) (spdlog::default_logger_raw()->debug(__VA_ARGS__))
+#define LOG_TRACE(logger, ...) (spdlog::default_logger_raw()->trace(__VA_ARGS__))
+#define LOG_INFO(logger, ...) (spdlog::default_logger_raw()->info(__VA_ARGS__))
+#define LOG_WARN(logger, ...) (spdlog::default_logger_raw()->warn(__VA_ARGS__))
+#define LOG_ERROR(logger, ...) (spdlog::default_logger_raw()->error(__VA_ARGS__))
 
 class Logger final
 {
@@ -71,7 +59,7 @@ class Logger final
     std::string levelString()
     {
         std::string result{};
-        result += "\n服务日志级别：";
+        result += "\nService log level: ";
         result += spdlog::level::to_string_view(serviceLogger_->level()).data();
         result += "\n";
         return result;
@@ -120,12 +108,12 @@ class Logger final
     static std::shared_ptr<spdlog::logger> createLogger(const std::string& name, const std::filesystem::path& path)
     {
         auto outSink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-        outSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [thread %t] %v");
+        outSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%n pid=%P thread=%t] %v");
 
         std::filesystem::create_directories(path);
         auto fileSink =
             std::make_shared<spdlog::sinks::daily_file_sink_mt>((path / (name + ".log")).string(), 0, 0, false, 15);
-        fileSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [thread %t] %v");
+        fileSink->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] [%n pid=%P thread=%t] %v");
 
         auto logger = std::make_shared<spdlog::logger>(name, spdlog::sinks_init_list{outSink, fileSink});
         return logger;

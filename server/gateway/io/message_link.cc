@@ -28,6 +28,9 @@ void message_link::check_owner() const { assert(seastar::engine_is_ready() && se
 void message_link::start()
 {
     check_owner();
+    LOG_DEBUG(logger,
+              "[gateway/stream] Opening Message stream and sending registration message={} address={}:{} shard={}",
+              _node_id, _address.host, _address.port, _owner);
     _stub->async()->Connect(_context.get(), this);
     AddHold();
     StartRead(&_read);
@@ -55,8 +58,9 @@ void message_link::enqueue(gateway::GatewayToMessageFrame frame)
     }
     auto units = _driver.writes.acquire(frame.ByteSizeLong());
     auto lifetime = _writers.hold();
-    // 在提交处按顺序预约唯一写槽位，避免任务进入调度组的先后影响帧顺序。
-    // 等待者由 Seastar 管理，帧和预算由协程持有；不再维护第二份发送容器。
+    // 同一条 gRPC 流一次只能有一笔写操作。按入队顺序先预约写槽，再把任务交给 I/O 调度组，
+    // 因为 write(...) 过程中，co_await done 会先挂起以处理其他任务，
+    // 所以我们保证的是写任务不会因它被挂起，而被后面的任务 StartWrite(&frame) 。
     auto slot = seastar::get_units(_write_slot, 1);
     (void)seastar::with_scheduling_group(
         _io_group,
@@ -74,6 +78,7 @@ void message_link::enqueue(gateway::GatewayToMessageFrame frame)
 seastar::future<> message_link::write(gateway::GatewayToMessageFrame frame, capacity_units units,
                                       seastar::future<seastar::semaphore_units<>> slot)
 {
+    // 当上个 write 任务结束时，exclusive 被析构，于是当前挂起的 co_await 被恢复。
     auto exclusive = co_await std::move(slot);
     if (_stopping) {
         co_return;
@@ -83,7 +88,8 @@ seastar::future<> message_link::write(gateway::GatewayToMessageFrame frame, capa
     auto done = complete.get_future();
     _write_done = &complete;
     StartWrite(&frame);
-    // 取消只中断等待槽位的任务，正在写的帧必须等待完成回调后才能释放。
+    // 停止时可以直接唤醒还在等写槽的任务。StartWrite 已经借用的帧要等 OnWriteDone，
+    // 即使写入失败，也要等 gRPC 归还帧之后才能释放内存。
     if (!co_await std::move(done)) {
         stop();
     }
@@ -110,11 +116,20 @@ void message_link::OnReadDone(bool ok)
     if (_read.has_register_result()) {
         _healthy = _read.register_result().accepted();
         if (!_healthy) {
+            LOG_WARN(logger,
+                     "[gateway/stream] Message rejected registration; closing stream message={} shard={} reason={}",
+                     _node_id, _owner, _read.register_result().reason());
             stop();
             return;
         }
+        LOG_INFO(logger,
+                 "[gateway/stream] Message accepted registration; stream is ready message={} address={}:{} "
+                 "shard={}",
+                 _node_id, _address.host, _address.port, _owner);
     }
     if (_read.has_drain_notice()) {
+        LOG_INFO(logger, "[gateway/stream] Closing stream after Message drain notice message={} shard={}", _node_id,
+                 _owner);
         stop();
         return;
     }
@@ -139,9 +154,19 @@ void message_link::OnWriteDone(bool ok)
     }
     complete->set_value(ok);
 }
-void message_link::OnDone(const grpc::Status&)
+void message_link::OnDone(const grpc::Status& status)
 {
     check_owner();
+    if (_inflight || (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED)) {
+        LOG_WARN(logger,
+                 "[gateway/stream] Message stream ended message={} address={}:{} shard={} grpc_status={} "
+                 "in_flight_failed={} detail={}",
+                 _node_id, _address.host, _address.port, _owner, static_cast<int>(status.error_code()), _inflight,
+                 status.error_message());
+    } else {
+        LOG_DEBUG(logger, "[gateway/stream] Message stream closed message={} shard={} grpc_status={}", _node_id, _owner,
+                  static_cast<int>(status.error_code()));
+    }
     _healthy = false;
     _finished = true;
     _driver.on_grpc_done(*this);
@@ -152,11 +177,11 @@ seastar::future<> message_link::close()
     auto done = _done.get_future();
     stop();
     co_await std::move(done);
-    // OnDone 保证 gRPC 不再借用任何帧；gate 进一步等待被唤醒的发送协程
-    // 归还槽位和 shard 预算，完成异常处理后才能销毁流及其驱动资源。
+    // OnDone 表示 gRPC 已结束所有流回调。写任务可能还排在调度队列中，
+    // 所以继续等待它们退出并归还写槽和发送额度，再释放流的资源。
     co_await _writers.close();
-    // OnDone 已结束所有流回调，再释放 Context 持有的 call 引用；否则即使
-    // Channel 外层指针已清空，内部传输与定时器仍可能被 call 保留。
+    // 先释放 ClientContext 对本次 RPC 的引用。只释放 Channel 指针时，
+    // RPC 仍可能持有底层传输和定时器。
     _context.reset();
     _stub.reset();
     _channel.reset();

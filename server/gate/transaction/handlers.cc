@@ -78,6 +78,7 @@ seastar::future<gate_api::verification_response> service::handle(gate_api::verif
     }
     const auto email = request.email();
     auto code = verification_code();
+    // 先在 Redis 中申请本次验证码。冷却期内可能无法签发新码，只有签发成功才会尝试发邮件。
     const bool issued =
         co_await _io.submit(issue_verification_code{email, code, _options.code_ttl_seconds, _options.cooldown_seconds});
     if (issued && _options.email_enabled) {
@@ -88,8 +89,9 @@ seastar::future<gate_api::verification_response> service::handle(gate_api::verif
             failure = std::current_exception();
         }
         if (failure) {
-            // Redis 与 SMTP 不构成事务；仅在仍等于本次验证码时清理，避免删除后写入的值。
-            // 未收到确认也不能证明邮件未投递，所以不自动重发；清理失败则记录并等待 TTL。
+            // 发送出错后，尝试撤销本次写入。只有 Redis 里的值仍等于本次验证码时才删除，
+            // 这样后一次写入的验证码不会被这次清理删掉。清理失败时，记录错误并等待验证码过期。
+            // SMTP 确认可能在返回途中丢失，自动重发可能让用户收到两封邮件。
             try {
                 co_await _io.submit(clear_verification_code{email, code});
             } catch (const std::exception& error) {
@@ -116,10 +118,16 @@ seastar::future<gate_api::sign_in_response> service::handle(gate_api::sign_in_re
     if (!account || account->password != request.password()) {
         co_return result<gate_api::sign_in_response>(-1);
     }
+    LOG_DEBUG(logger, "[gate/sign-in] Credentials accepted; requesting a gateway from State uid={}", account->uid);
     const auto node = co_await _io.submit(pick_gateway{account->uid});
+    LOG_DEBUG(logger, "[gate/sign-in] State selected gateway uid={} gateway={}; preparing chat session", account->uid,
+              node.id);
     const bool initialized = co_await _io.submit(has_user_info{account->uid});
     auto token = chat_token();
+    // HTTP 登录给客户端发的是后续 TCP 登录所需的短期凭据。Gateway 会用 Redis 中的值验证它。
     constexpr int token_ttl_seconds = 15 * 60;
+    LOG_DEBUG(logger, "[gate/sign-in] Storing chat token in Redis uid={} ttl_seconds={}", account->uid,
+              token_ttl_seconds);
     co_await _io.submit(set_chat_token{account->uid, token, token_ttl_seconds});
     auto response = result<gate_api::sign_in_response>();
     response.set_init(initialized ? 0 : 1);

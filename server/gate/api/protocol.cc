@@ -39,36 +39,36 @@ template <typename Request> int validate_verification(Request& request)
     }
     return 0;
 }
-http_result error_result(unsigned status, int code)
+http_result error_result(unsigned status, int code, std::string_view stage)
 {
     gate_api::error_response response;
     response.set_error(code);
-    return {status, encode(response)};
+    return {status, encode(response), code, stage};
 }
 http_result health(std::string_view)
 {
     gate_api::health_response response;
     response.set_message("[TEST]");
-    return {200, encode(response)};
+    return {200, encode(response), 0, {}};
 }
 template <typename Request>
 seastar::future<http_result> invoke(gate_transaction::service& service, std::string body,
                                     seastar::scheduling_group transaction_group)
 {
-    // permit 在整个协程作用域内持有请求数、原始 payload 字节额度及请求 gate。
-    // 解码失败、业务异常和正常响应编码完成都会归还额度；等待依赖时仍占用业务容量。
+    // 请求从开始解析到响应编码结束，都占一个请求名额和请求体的字节额度。
+    // 等 Redis 或数据库时仍算正在处理。permit 析构时归还额度，并让关停流程知道该请求已退出。
     auto permit = service.admit(body.size());
     Request request;
     if (const int error = decode(body, request)) {
-        co_return error_result(200, error);
+        co_return error_result(200, error, "validation");
     }
-    // 这里只切换本 shard 的 CPU 调度组，不把请求移交给其他线程或 shard。
-    // 请求 message 按值交给业务协程；等待结束后本协程回到原组继续编码响应。
+    // 业务处理使用 transaction 组的 CPU 份额，仍在当前 shard 上运行。
+    // 把解码结果交给业务处理协程，调用方等到结果后在原调度组完成响应编码。
     auto response =
         co_await seastar::with_scheduling_group(transaction_group, [&service, request = std::move(request)]() mutable {
             return service.handle(std::move(request));
         });
-    co_return http_result{200, encode(response)};
+    co_return http_result{200, encode(response), response.error(), "operation"};
 }
 // API 的方法、路径和处理方式集中注册；invoke<Request> 通过重载绑定校验和业务函数。
 // 新增 API 时补充 protobuf message、decode/handle 重载并在此注册，无须新增 kind 分支。
@@ -126,7 +126,7 @@ int decode(std::string_view body, gate_api::reset_password_request& request)
     return parse(body, request) ? validate_verification(request) : ErrorCodes::JsonParser;
 }
 seastar::future<http_result> dispatch(const route& route_endpoint, gate_transaction::service& service, std::string body,
-                                      seastar::scheduling_group transaction_group)
+                                      seastar::scheduling_group transaction_group, unsigned long request_id)
 {
     try {
         // 立即处理入口不申请异步业务额度；业务满载时，健康检查仍可在协议组完成。
@@ -135,15 +135,22 @@ seastar::future<http_result> dispatch(const route& route_endpoint, gate_transact
         } else if (const auto* asynchronous = std::get_if<asynchronous_handler>(&route_endpoint.handler)) {
             co_return co_await (*asynchronous)(service, std::move(body), transaction_group);
         } else {
-            LOG_WARN(logger, "[gate/api] unknow the route");
+            LOG_ERROR(logger, "[gate/api] Route has no handler request_id={} path={}", request_id, route_endpoint.path);
         }
     } catch (const io::overloaded&) {
-        co_return error_result(503, ErrorCodes::ResourceExhausted);
+        LOG_WARN(logger,
+                 "[gate/api] Request rejected because the transaction budget is exhausted request_id={} path={}",
+                 request_id, route_endpoint.path);
+        co_return error_result(503, ErrorCodes::ResourceExhausted, "admission");
     } catch (const io::stopped&) {
-        co_return error_result(503, ErrorCodes::DependencyUnavailable);
+        LOG_WARN(logger, "[gate/api] Request rejected during shutdown request_id={} path={}", request_id,
+                 route_endpoint.path);
+        co_return error_result(503, ErrorCodes::DependencyUnavailable, "shutdown");
     } catch (const std::exception& error) {
-        LOG_WARN(logger, "[gate/api] request failed: {}", error.what());
-        co_return error_result(200, ErrorCodes::DependencyUnavailable);
+        LOG_ERROR(logger, "[gate/api] Failed while processing request request_id={} path={} error={}", request_id,
+                  route_endpoint.path, error.what());
+        co_return error_result(200, ErrorCodes::DependencyUnavailable, "operation");
     }
+    co_return error_result(500, ErrorCodes::DependencyUnavailable, "dispatch");
 }
 } // namespace imm::gate_protocol

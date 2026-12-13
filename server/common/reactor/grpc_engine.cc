@@ -40,8 +40,8 @@ struct observations {
     unsigned listeners{};
 };
 
-// 每个 reactor 线程独立统计。对象析构不等于已排队任务或挂起 I/O 完成，
-// 因而停止时同时检查活动计数及 engine 中的连接/定时器，避免过早退出 reactor。
+// 每个 reactor 线程分别记录本地 gRPC 活动。一个连接对象销毁后，取消回调可能还在排队。
+// 关闭时还要等读写、回调和监听任务退出，才能停止推进本 shard 的 reactor。
 static thread_local observations observed;
 
 static void record(const char*)
@@ -131,8 +131,8 @@ class reactor_endpoint final : public ee::EventEngine::Endpoint
     {
         record("Endpoint.destroy");
         _state->closing = true;
-        // endpoint 析构先唤醒在途读写；协程按值持有共享 state，
-        // 直到取消回调完成才释放 fd，不继续借用已析构的 endpoint。
+        // 销毁 endpoint 时先关掉 socket 的读写方向，唤醒正在等待的协程。
+        // 协程自己持有共享状态，仍可用它报告取消结果。最后一个持有者退出后才关闭 fd。
         _state->fd.shutdown(SHUT_RDWR);
         --observed.endpoints;
     }
@@ -496,9 +496,9 @@ class reactor_engine final : public ee::EventEngine
     }
     void Run(absl::AnyInvocable<void()> callback) override
     {
-        // 即使 Channel 指定了 engine，gRPC 的 callback CQ 停止仍可能使用全局默认 engine。
-        // Run 不访问 engine 局部状态，因此把任务排入调用它的 reactor，保留该 Channel 的 shard；
-        // 带连接、DNS、定时器状态的接口则通过 require_owner 检查归属。
+        // gRPC 关闭回调完成队列时，可能通过全局默认 engine 提交任务，即使 Channel 有自己的 engine。
+        // Run() 只排队执行回调，因此让回调留在提交它的 reactor。连接、DNS 和定时器接口
+        // 会访问 engine 持有的数据，仍须在拥有该 engine 的 shard 上调用。
         record("Run");
         ++observed.tasks;
         ++observed.active_tasks;
@@ -572,8 +572,8 @@ class reactor_engine final : public ee::EventEngine
         }
         auto pending = found->second;
         _connections.erase(found);
-        // 从表中移除只表示取消已被接收；shutdown 后连接协程仍须恢复并退出。
-        // 该协程持有 pending，并在结束时归还 active_io，因此不能只凭表为空判断停止完成。
+        // 从表里移除连接后，新的取消请求就不会再找到它。原协程仍持有 pending，
+        // 要等 shutdown 唤醒它并退出才会减去 active_io。等表变空还不足以结束 reactor。
         pending->cancelled = true;
         pending->callback = nullptr;
         pending->timeout.cancel();
@@ -645,8 +645,8 @@ void shutdown_grpc()
     if (!default_engine) {
         return;
     }
-    // 只在 app.run() 返回后执行线程 join；此前必须已在 reactor 内 drain 网络和回调，
-    // 否则这里阻塞等待的任务已没有 reactor 可继续推进。
+    // 这里会阻塞等待 gRPC 后台线程退出，所以在 app.run() 返回后调用。
+    // 网络操作和回调要在退出 reactor 前先收尾，否则这里可能等到一个已无人推进的任务。
     grpc_shutdown_blocking();
     ee::SetDefaultEventEngine(nullptr);
     default_engine.reset();

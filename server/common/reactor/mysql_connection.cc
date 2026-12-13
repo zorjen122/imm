@@ -45,8 +45,8 @@ seastar::future<int> mysql_connection::wait(int requested)
     if (requested & MYSQL_WAIT_EXCEPT) {
         throw std::runtime_error("unsupported MySQL exceptional socket wait");
     }
-    // 只等待 Connector 的 _start/_cont 返回的事件；定时器采用库要求的超时，
-    // 不在这里新增请求级 deadline，也不使用阻塞 poll 驱动网络。
+    // Connector 的 _start/_cont 返回一组事件，例如等 socket 可读、可写或超时。
+    // 这里把库提供的等待要求交给 Seastar。本次等待的超时采用 Connector 的值。
     const auto duration = std::chrono::milliseconds(mysql_get_timeout_value_ms(_mysql));
     if (!(requested & (MYSQL_WAIT_READ | MYSQL_WAIT_WRITE))) {
         if (!(requested & MYSQL_WAIT_TIMEOUT)) {
@@ -92,8 +92,8 @@ seastar::future<int> mysql_connection::wait(int requested)
     if (failure) {
         std::rethrow_exception(failure);
     }
-    // reactor 已完成就绪等待；timeout=0 的 poll 仅采样具体事件位，
-    // 将其转换为 Connector 的续执行掩码，不在此等待网络。
+    // Seastar 已唤醒协程。Connector 还需要知道具体发生了哪些事件，才能继续 _cont。
+    // 用超时为 0 的 poll 立即读取事件位，避免再次等待网络。
     pollfd snapshot{fd, 0, 0};
     if (requested & MYSQL_WAIT_READ) {
         snapshot.events |= POLLIN;
@@ -158,8 +158,8 @@ seastar::future<mysql_rows_result> mysql_connection::query_rows(std::string sql,
         pending = mysql_stmt_prepare_cont(&status, _statement, co_await wait(pending));
     }
     check(status);
-    // MYSQL_BIND 只借用参数内存，因此 parameters 必须按值留在本协程帧内，
-    // 直到 prepare、execute、结果读取及 statement close 全部完成，不能绑定临时字符串。
+    // MYSQL_BIND 存的是地址，Connector 执行语句时会通过这些地址取数据。
+    // 让 parameters 由本协程持有，跨越所有异步等待，直到语句关闭。
     std::vector<MYSQL_BIND> arguments(parameters.size());
     for (size_t index = 0; index < parameters.size(); ++index) {
         auto& argument = arguments[index];

@@ -15,7 +15,9 @@ void groups::notify_application(request_context& context, int64_t master_uid, in
     push->set_group_id(group_id);
     push->set_request_message(request_message);
     context.deliveries.push_back({master_uid, std::move(notice), {}});
-    LOG_DEBUG(logger, "[message/group-join-notify] 入群申请通知已暂存, group_id: {}, requestor_uid: {}, master_uid: {}",
+    LOG_DEBUG(logger,
+              "[message/group-join-notify] Staged group join request notification, group_id: {}, requestor_uid: {}, "
+              "master_uid: {}",
               group_id, requestor_uid, master_uid);
 }
 
@@ -34,8 +36,10 @@ void groups::notify_change(request_context& context, const std::vector<int64_t>&
         push->set_group_name(group_name);
         context.deliveries.push_back({uid, std::move(notice), {}});
     }
-    LOG_DEBUG(logger, "[message/group-change-notify] 群变更通知已暂存, group_id: {}, target_uid: {}, recipients: {}",
-              group_id, target_uid, recipients.size());
+    LOG_DEBUG(
+        logger,
+        "[message/group-change-notify] Staged group change notification, group_id: {}, target_uid: {}, recipients: {}",
+        group_id, target_uid, recipients.size());
 }
 
 seastar::future<protocol::Packet> groups::create(request_context& context)
@@ -45,7 +49,7 @@ seastar::future<protocol::Packet> groups::create(request_context& context)
     TcpPacket rsp;
     const auto& create = request.create_group_request();
     if (actor_uid <= 0 || create.group_name().empty()) {
-        LOG_WARN(logger, "[message/group-create] 拒绝无效请求, uid: {}", actor_uid);
+        LOG_WARN(logger, "[message/group-create] Rejected invalid request, uid: {}", actor_uid);
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
@@ -61,10 +65,12 @@ seastar::future<protocol::Packet> groups::create(request_context& context)
     response->set_conversation_id(conversation_id);
     SetTcpPacketStatus(rsp, result.error, result.diagnostic);
     if (result.error == ErrorCodes::Success) {
-        LOG_INFO(logger, "[message/group-create] 群聊创建成功, uid: {}, group_id: {}, conversation_id: {}", actor_uid,
-                 group_id, conversation_id);
+        LOG_INFO(logger,
+                 "[message/group-create] Created group conversation, uid: {}, group_id: {}, conversation_id: {}",
+                 actor_uid, group_id, conversation_id);
     } else {
-        LOG_WARN(logger, "[message/group-create] 群聊创建失败, uid: {}, error: {}", actor_uid, result.error);
+        LOG_WARN(logger, "[message/group-create] Could not create group conversation, uid: {}, error: {}", actor_uid,
+                 result.error);
     }
     co_return rsp;
 }
@@ -76,7 +82,8 @@ seastar::future<protocol::Packet> groups::apply(request_context& context)
     TcpPacket rsp;
     const auto& join = request.join_group_request();
     if (actor_uid <= 0 || join.group_id() <= 0) {
-        LOG_WARN(logger, "[message/group-join] 拒绝无效请求, uid: {}, group_id: {}", actor_uid, join.group_id());
+        LOG_WARN(logger, "[message/group-join] Rejected invalid request, uid: {}, group_id: {}", actor_uid,
+                 join.group_id());
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
@@ -89,10 +96,11 @@ seastar::future<protocol::Packet> groups::apply(request_context& context)
         notify_application(context, result.masterUid, actor_uid, join.group_id(), join.request_message());
     }
     if (result.error == ErrorCodes::Success) {
-        LOG_INFO(logger, "[message/group-join] 入群申请已保存, uid: {}, group_id: {}", actor_uid, join.group_id());
+        LOG_INFO(logger, "[message/group-join] Saved group join request, uid: {}, group_id: {}", actor_uid,
+                 join.group_id());
     } else {
-        LOG_WARN(logger, "[message/group-join] 入群申请失败, uid: {}, group_id: {}, error: {}", actor_uid,
-                 join.group_id(), result.error);
+        LOG_WARN(logger, "[message/group-join] Could not save group join request, uid: {}, group_id: {}, error: {}",
+                 actor_uid, join.group_id(), result.error);
     }
     co_return rsp;
 }
@@ -104,7 +112,8 @@ seastar::future<protocol::Packet> groups::pull(request_context& context)
     TcpPacket rsp;
     const auto& pull = request.pull_group_members_request();
     if (actor_uid <= 0 || pull.group_id() <= 0) {
-        LOG_WARN(logger, "[message/group-pull] 拒绝无效请求, uid: {}, group_id: {}", actor_uid, pull.group_id());
+        LOG_WARN(logger, "[message/group-pull] Rejected invalid request, uid: {}, group_id: {}", actor_uid,
+                 pull.group_id());
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
@@ -117,8 +126,8 @@ seastar::future<protocol::Packet> groups::pull(request_context& context)
     response->set_group_name(result.groupName);
     SetTcpPacketStatus(rsp, result.error, result.diagnostic);
     if (result.error != ErrorCodes::Success) {
-        LOG_WARN(logger, "[message/group-pull] 群信息读取失败, uid: {}, group_id: {}, error: {}", actor_uid,
-                 pull.group_id(), result.error);
+        LOG_WARN(logger, "[message/group-pull] Could not load group details, uid: {}, group_id: {}, error: {}",
+                 actor_uid, pull.group_id(), result.error);
         co_return rsp;
     }
     for (const auto& member : result.members) {
@@ -133,7 +142,7 @@ seastar::future<protocol::Packet> groups::pull(request_context& context)
         item->set_request_message(apply.message);
         item->set_create_time(apply.createTime);
     }
-    LOG_DEBUG(logger, "[message/group-pull] 群信息读取成功, uid: {}, group_id: {}, members: {}, applications: {}",
+    LOG_DEBUG(logger, "[message/group-pull] Loaded group details, uid: {}, group_id: {}, members: {}, applications: {}",
               actor_uid, pull.group_id(), result.members.size(), result.applies.size());
     co_return rsp;
 }
@@ -145,8 +154,9 @@ seastar::future<protocol::Packet> groups::reply(request_context& context)
     TcpPacket rsp;
     const auto& reply = request.reply_join_group_request();
     if (actor_uid <= 0 || reply.group_id() <= 0 || reply.requestor_uid() <= 0 || !reply.has_accept()) {
-        LOG_WARN(logger, "[message/group-join-reply] 拒绝无效请求, uid: {}, group_id: {}, requestor_uid: {}", actor_uid,
-                 reply.group_id(), reply.requestor_uid());
+        LOG_WARN(logger,
+                 "[message/group-join-reply] Rejected invalid request, uid: {}, group_id: {}, requestor_uid: {}",
+                 actor_uid, reply.group_id(), reply.requestor_uid());
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
@@ -157,7 +167,8 @@ seastar::future<protocol::Packet> groups::reply(request_context& context)
     SetTcpPacketStatus(rsp, result.error, result.diagnostic);
     if (result.error != ErrorCodes::Success) {
         LOG_WARN(logger,
-                 "[message/group-join-reply] 入群申请处理失败, uid: {}, group_id: {}, requestor_uid: {}, "
+                 "[message/group-join-reply] Could not resolve group join request, uid: {}, group_id: {}, "
+                 "requestor_uid: {}, "
                  "error: {}",
                  actor_uid, reply.group_id(), reply.requestor_uid(), result.error);
         co_return rsp;
@@ -166,7 +177,8 @@ seastar::future<protocol::Packet> groups::reply(request_context& context)
                   reply.accept() ? protocol::GROUP_CHANGE_KIND_JOINED : protocol::GROUP_CHANGE_KIND_UNSPECIFIED,
                   result.groupName, reply.accept());
     LOG_INFO(logger,
-             "[message/group-join-reply] 入群申请已处理, uid: {}, group_id: {}, requestor_uid: {}, accepted: {}",
+             "[message/group-join-reply] Resolved group join request, uid: {}, group_id: {}, requestor_uid: {}, "
+             "accepted: {}",
              actor_uid, reply.group_id(), reply.requestor_uid(), reply.accept());
     co_return rsp;
 }
@@ -178,7 +190,7 @@ seastar::future<protocol::Packet> groups::quit(request_context& context)
     TcpPacket rsp;
     const auto group_id = request.quit_group_request().group_id();
     if (actor_uid <= 0 || group_id <= 0) {
-        LOG_WARN(logger, "[message/group-quit] 拒绝无效请求, uid: {}, group_id: {}", actor_uid, group_id);
+        LOG_WARN(logger, "[message/group-quit] Rejected invalid request, uid: {}, group_id: {}", actor_uid, group_id);
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
@@ -193,10 +205,10 @@ seastar::future<protocol::Packet> groups::quit(request_context& context)
                       result.groupName);
     }
     if (result.error == ErrorCodes::Success) {
-        LOG_INFO(logger, "[message/group-quit] 用户已退出群聊, uid: {}, group_id: {}", actor_uid, group_id);
+        LOG_INFO(logger, "[message/group-quit] User left group, uid: {}, group_id: {}", actor_uid, group_id);
     } else {
-        LOG_WARN(logger, "[message/group-quit] 退出群聊失败, uid: {}, group_id: {}, error: {}", actor_uid, group_id,
-                 result.error);
+        LOG_WARN(logger, "[message/group-quit] Could not leave group, uid: {}, group_id: {}, error: {}", actor_uid,
+                 group_id, result.error);
     }
     co_return rsp;
 }
@@ -208,13 +220,15 @@ seastar::future<protocol::Packet> groups::kick(request_context& context)
     TcpPacket rsp;
     const auto& kick = request.kick_group_member_request();
     if (actor_uid <= 0 || kick.group_id() <= 0 || kick.member_uid() <= 0) {
-        LOG_WARN(logger, "[message/group-kick] 拒绝无效请求, uid: {}, group_id: {}, member_uid: {}", actor_uid,
-                 kick.group_id(), kick.member_uid());
+        LOG_WARN(logger, "[message/group-kick] Rejected invalid request, uid: {}, group_id: {}, member_uid: {}",
+                 actor_uid, kick.group_id(), kick.member_uid());
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser);
         co_return rsp;
     }
     if (actor_uid == kick.member_uid()) {
-        LOG_WARN(logger, "[message/group-kick] 群主不能移除自己, uid: {}, group_id: {}", actor_uid, kick.group_id());
+        LOG_WARN(logger,
+                 "[message/group-kick] Rejected attempt by group owner to remove themselves, uid: {}, group_id: {}",
+                 actor_uid, kick.group_id());
         SetTcpPacketStatus(rsp, ErrorCodes::MessageOwnershipInvalid, "master cannot kick itself");
         co_return rsp;
     }
@@ -227,10 +241,11 @@ seastar::future<protocol::Packet> groups::kick(request_context& context)
                       protocol::GROUP_CHANGE_KIND_KICKED, result.groupName);
     }
     if (result.error == ErrorCodes::Success) {
-        LOG_INFO(logger, "[message/group-kick] 群成员已移除, uid: {}, group_id: {}, member_uid: {}", actor_uid,
+        LOG_INFO(logger, "[message/group-kick] Removed group member, uid: {}, group_id: {}, member_uid: {}", actor_uid,
                  kick.group_id(), kick.member_uid());
     } else {
-        LOG_WARN(logger, "[message/group-kick] 移除群成员失败, uid: {}, group_id: {}, member_uid: {}, error: {}",
+        LOG_WARN(logger,
+                 "[message/group-kick] Could not remove group member, uid: {}, group_id: {}, member_uid: {}, error: {}",
                  actor_uid, kick.group_id(), kick.member_uid(), result.error);
     }
     co_return rsp;

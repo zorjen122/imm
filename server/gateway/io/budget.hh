@@ -8,8 +8,8 @@ struct capacity_units {
     seastar::semaphore_units<> count;
     seastar::semaphore_units<> bytes;
 };
-// 所有 Message 流共享所属 shard 的额度。持有者跨挂起点保留 units，
-// 排队失败、写完成、请求交付或取消时由 RAII 归还，不创建等待容量的任务。
+// 同一 shard 的 Message 流共用发送容量。每项工作占一个条目及相应字节数，任一额度不足就立即拒绝。
+// 工作排队或等待 I/O 时继续持有额度，额度对象销毁时自动归还。
 class budget
 {
     seastar::semaphore _count;

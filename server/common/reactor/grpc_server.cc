@@ -62,6 +62,8 @@ seastar::future<> grpc_server::close(std::function<seastar::future<>()> wait_cal
         auto notify_done = notified.done.get_future();
         auto close_done = closed.done.get_future();
         auto* queue = grpc_completion_queue_create_for_callback(&closed, nullptr);
+        // 先让 gRPC 停止接受新请求，再取消在途 RPC。通过完成通知异步等待，
+        // 让同一 reactor 还能继续执行各 RPC 的退出回调。
         grpc_server_shutdown_and_notify(_server->c_server(), queue, &notified);
         grpc_server_cancel_all_calls(_server->c_server());
         co_await std::move(notify_done);
@@ -69,7 +71,8 @@ seastar::future<> grpc_server::close(std::function<seastar::future<>()> wait_cal
         co_await std::move(close_done);
         grpc_completion_queue_destroy(queue);
         co_await wait_calls();
-        // core 与应用回调均已结束；C++ 层这里只收束已完成的状态和 callback CQ。
+        // 已收到 gRPC 的关停通知，也已等到应用任务和 RPC 回调退出。
+        // 现在调用 C++ 层的 Shutdown()，让它收尾内部的回调完成队列，然后释放 Server。
         _server->Shutdown();
         _server.reset();
     }

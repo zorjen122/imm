@@ -32,12 +32,15 @@ seastar::future<> service::login(std::shared_ptr<gateway_transport::connection> 
 {
     assert(seastar::current_scheduling_group() == _transaction);
     const auto& login = request.packet().login_request();
+    // 已登录的 TCP 连接只能以原用户和设备重复登录。切换身份需要重新建立连接。
     if (connection->uid() > 0) {
         if (connection->uid() != login.uid() || connection->lease().device_id() != login.device_id()) {
             connection->error(request, ErrorCodes::UidInvalid);
             co_return;
         }
     }
+    LOG_DEBUG(logger, "[gateway/login] Validating chat token connection_id={} request_id={} uid={}", connection->id(),
+              request.request_id(), login.uid());
     if (!co_await _io.submit(validate_token{login.uid(), login.auth_token()})) {
         connection->error(request, ErrorCodes::TokenInvalid);
         co_return;
@@ -66,16 +69,27 @@ seastar::future<> service::login(std::shared_ptr<gateway_transport::connection> 
         route.set_instance_id(_options.instance_id);
         route.set_shard_id(seastar::this_shard_id());
         route.set_connection_id(connection->id());
+        LOG_DEBUG(logger, "[gateway/login] Device registered; binding session lease connection_id={} uid={}",
+                  connection->id(), login.uid());
         auto bound = co_await _io.submit(bind_session{login.uid(), std::move(route)});
-        // 先保存本次身份，使断连清理也能按 generation 条件删除自己的租约。
-        // 旧连接从 accept 起就已登记；即使其登录协程仍挂起，也能先标记关闭。
+        // Redis 已将设备绑定到本连接。先在连接对象上保存新的代数，再尝试关闭上一条连接。
+        // 这样，即使本次登录中途断开，清理时也能用这个代数判断 Redis 里的记录是否仍属于本连接。
         connection->bind(login.uid(), std::move(bound.current));
         if (bound.previous) {
+            LOG_DEBUG(logger,
+                      "[gateway/login] Lease replaced a previous session connection_id={} previous_id={} "
+                      "previous_gateway={} generation={}",
+                      connection->id(), bound.previous->connection_id(), bound.previous->gateway_id(),
+                      connection->lease().generation());
             co_await connection->close_previous(std::move(*bound.previous));
         }
         if (connection->closed()) {
             co_return;
         }
+        // 等待关闭上一条连接时，同一设备可能又在别处登录。
+        // 回复登录成功前，尝试续期本连接的在线记录。如果记录已经过期或转属其他连接，
+        // Redis 会拒绝续期，此时关闭正在登录的这条连接并结束登录。
+        // [] 隐约感觉这种做法只能满足单机场景，多机情况下，可能无法 close，因为它不在本机
         if (!co_await _io.submit(refresh_session{connection->uid(), connection->lease()})) {
             connection->close();
             co_return;
@@ -106,6 +120,8 @@ seastar::future<> service::forward(std::shared_ptr<gateway_transport::connection
     command.set_conversation_id(TcpPacketConversationId(request.packet()));
     command.set_packet(request.packet().SerializeAsString());
     auto ticket = co_await _io.submit(send_command{std::move(command)});
+    // 等待命令入队时，TCP 连接可能已经关闭。关闭时的清理只会取消当时已经登记的请求。
+    // 如果本命令是在那次清理之后才登记的，在这里取消对 Message 回复的等待。
     if (connection->closed()) {
         _driver.cancel(connection->id());
     }
@@ -114,6 +130,10 @@ seastar::future<> service::forward(std::shared_ptr<gateway_transport::connection
         co_return;
     }
     if (response.error() == ErrorCodes::AuthenticationRequired) {
+        LOG_WARN(logger,
+                 "[gateway/command] Message rejected session; closing connection connection_id={} "
+                 "request_id={} api_error={}",
+                 connection->id(), request.request_id(), response.error());
         connection->close();
         co_return;
     }

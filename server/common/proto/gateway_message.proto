@@ -63,7 +63,8 @@ enum ClientForwardStatus {
   CLIENT_FORWARD_STATUS_BACKPRESSURED = 4; // 客户端发送队列已背压
 }
 
-// Gateway 对 ClientForwardEnvelope 的接收/排队结果。
+// 目标 Gateway 返回的转发结果。QUEUED 表示推送已进入该客户端连接的写队列。
+// 客户端收到推送后另外发送回执，用于更新送达进度。
 message ClientForwardAck {
   string forward_id = 1;            // 对应 ClientForwardEnvelope.forward_id
   ClientForwardStatus status = 2;   // Gateway 本地转发结果
@@ -112,12 +113,14 @@ message MessageToGatewayFrame {
 }
 
 service GatewayMessageTransport {
-  // 每对 Gateway-Message 节点复用的一条双向长流。
+  // 每个 Gateway shard 为每个活跃 Message 节点建一条流。
+  // 同一 Gateway 节点的这些流在该 Message 节点上由同一个接收 shard 管理。
   rpc Connect(stream GatewayToMessageFrame)
       returns (stream MessageToGatewayFrame);
 }
 
-// Redis 中的在线路由；绑定时连同 generation 原子发布，Message 据此选择目标 shard 的流。
+// Redis 按用户和设备保存的在线记录，标明当前连接归哪个 Gateway 进程和 shard 管理。
+// 每次重新绑定设备都会获得新的 generation。Message 投递时带上它，让 Gateway 能识别过期路由。
 message SessionLease {
   string device_id = 1;
   string gateway_id = 2;

@@ -57,14 +57,17 @@ void server::close_connection(const std::string& id)
 }
 seastar::future<> server::close_previous(gateway::SessionLease previous)
 {
+    // 如果上一条连接在别的 Gateway 进程，这里直接返回。
+    // 那条连接下次尝试续期时，Redis 会拒绝它，届时由对端 Gateway 关闭连接。
     if (previous.gateway_id() != _options.gateway_id || previous.instance_id() != _options.instance_id) {
         co_return;
     }
     if (previous.shard_id() >= seastar::this_smp_shard_count()) {
         co_return;
     }
-    // 只投递连接身份，目标 shard 自己操作 socket；即使旧登录尚未完成发布，
-    // 它的 connection_id 从 accept 起就存在，关闭标志可阻止旧协程恢复后继续绑定。
+    // 上一条连接即使还没完成登录，也能用接收 TCP 连接时登记的 ID 找到。
+    // 把 ID 发给持有该连接的 shard，由它关闭 socket。若该连接的登录协程仍在等待，
+    // 恢复后会看到关闭标志并结束登录。
     co_await _shards->invoke_on(previous.shard_id(),
                                 [id = previous.connection_id()](server& local) { local.close_connection(id); });
 }
@@ -72,16 +75,29 @@ gateway::ClientForwardStatus server::deliver(const gateway::ClientForwardEnvelop
 {
     auto found = _connections.find(forward.expected_connection_id());
     if (found == _connections.end()) {
+        LOG_DEBUG(logger,
+                  "[gateway/delivery] Skipped push: target connection is absent forward_id={} message_id={} "
+                  "connection_id={}",
+                  forward.forward_id(), forward.message_id(), forward.expected_connection_id());
         return gateway::CLIENT_FORWARD_STATUS_OFFLINE;
     }
     auto& session = *found->second;
     if (session.closed() || session.uid() != forward.recipient_uid() ||
         session.lease().device_id() != forward.recipient_device_id() ||
         session.lease().generation() != forward.expected_connection_generation()) {
+        LOG_DEBUG(logger,
+                  "[gateway/delivery] Skipped push: connection no longer matches route forward_id={} "
+                  "message_id={} connection_id={} expected_generation={} current_generation={} closed={}",
+                  forward.forward_id(), forward.message_id(), session.id(), forward.expected_connection_generation(),
+                  session.lease().generation(), session.closed());
         return gateway::CLIENT_FORWARD_STATUS_STALE_ROUTE;
     }
     TcpPacket packet;
     if (!packet.ParseFromString(forward.packet())) {
+        LOG_ERROR(logger,
+                  "[gateway/delivery] Cannot decode Message push; returning backpressure forward_id={} "
+                  "message_id={}",
+                  forward.forward_id(), forward.message_id());
         return gateway::CLIENT_FORWARD_STATUS_BACKPRESSURED;
     }
     const auto sequence = TcpPacketReliableSequence(packet);
@@ -91,6 +107,17 @@ gateway::ClientForwardStatus server::deliver(const gateway::ClientForwardEnvelop
     *envelope.mutable_push()->mutable_packet() = std::move(packet);
     const auto wire = envelope.SerializeAsString();
     const bool accepted = sequence > 0 ? session.send_reliable(wire, sequence) : session.send(wire);
+    if (accepted) {
+        LOG_DEBUG(logger,
+                  "[gateway/delivery] Queued push on client connection forward_id={} message_id={} "
+                  "connection_id={} acknowledgement_sequence={}",
+                  forward.forward_id(), forward.message_id(), session.id(), sequence);
+    } else {
+        LOG_WARN(logger,
+                 "[gateway/delivery] Client connection did not accept push; returning backpressure "
+                 "forward_id={} message_id={} connection_id={}",
+                 forward.forward_id(), forward.message_id(), session.id());
+    }
     return accepted ? gateway::CLIENT_FORWARD_STATUS_QUEUED : gateway::CLIENT_FORWARD_STATUS_BACKPRESSURED;
 }
 seastar::future<> server::stop()

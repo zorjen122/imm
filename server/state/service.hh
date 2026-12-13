@@ -16,7 +16,8 @@ struct scheduling_groups {
     seastar::scheduling_group io;
 };
 class unary_call;
-// 每个 shard 独占 listener、gRPC Server、拓扑快照及轮询游标，无共享连接或原子计数。
+// 每个 shard 在本地接收 gRPC 请求，并保存一份启动时加载的节点配置。
+// 选择 Gateway 时轮询当前 shard 的配置和游标，因此轮询顺序以 shard 为单位。
 class service final : public ::state::StateService::CallbackService
 {
     const options _options;

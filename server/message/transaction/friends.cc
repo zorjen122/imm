@@ -30,7 +30,8 @@ seastar::future<protocol::Packet> friends::apply(request_context& context)
     message_io::generate_id message_id_operation{message_io::id_kind::message};
     const auto notification_id = co_await _io.submit(std::move(message_id_operation));
     if (co_await store_application(actor_uid, add_friend) == -1) {
-        LOG_ERROR(logger, "[message/friend-request] 保存好友申请失败, from_uid: {}, to_uid: {}", actor_uid, to);
+        LOG_ERROR(logger, "[message/friend-request] Could not save friend request, from_uid: {}, to_uid: {}", actor_uid,
+                  to);
         SetTcpPacketStatus(rsp, ErrorCodes::MysqlFailed, "数据库修改异常");
         co_return rsp;
     }
@@ -42,7 +43,7 @@ seastar::future<protocol::Packet> friends::apply(request_context& context)
     notice->set_to(to);
     notice->set_request_message(add_friend.request_message());
     context.deliveries.push_back({to, std::move(push), {}});
-    LOG_INFO(logger, "[message/friend-request] 好友申请已保存, from_uid: {}, to_uid: {}", actor_uid, to);
+    LOG_INFO(logger, "[message/friend-request] Saved friend request, from_uid: {}, to_uid: {}", actor_uid, to);
     SetTcpPacketStatus(rsp, ErrorCodes::Success);
     co_return rsp;
 }
@@ -56,7 +57,8 @@ seastar::future<protocol::Packet> friends::reply(request_context& context)
     const int64_t to = reply_friend.to();
     rsp.mutable_reply_friend_response();
     if (!reply_friend.has_accept()) {
-        LOG_WARN(logger, "[message/friend-reply] 拒绝缺少处理结果的请求, from_uid: {}, to_uid: {}", actor_uid, to);
+        LOG_WARN(logger, "[message/friend-reply] Rejected reply with missing decision, from_uid: {}, to_uid: {}",
+                 actor_uid, to);
         SetTcpPacketStatus(rsp, ErrorCodes::JsonParser, "accept is required");
         co_return rsp;
     }
@@ -64,7 +66,8 @@ seastar::future<protocol::Packet> friends::reply(request_context& context)
     message_io::generate_id message_id_operation{message_io::id_kind::message};
     const auto notification_id = co_await _io.submit(std::move(message_id_operation));
     if (co_await store_reply(actor_uid, reply_friend) == -1) {
-        LOG_ERROR(logger, "[message/friend-reply] 保存好友申请处理结果失败, from_uid: {}, to_uid: {}", actor_uid, to);
+        LOG_ERROR(logger, "[message/friend-reply] Could not save friend request decision, from_uid: {}, to_uid: {}",
+                  actor_uid, to);
         SetTcpPacketStatus(rsp, ErrorCodes::MysqlFailed, "数据库修改发送异常");
         co_return rsp;
     }
@@ -77,8 +80,8 @@ seastar::future<protocol::Packet> friends::reply(request_context& context)
     notice->set_accept(reply_friend.accept());
     notice->set_reply_message(reply_friend.reply_message());
     context.deliveries.push_back({to, std::move(push), {}});
-    LOG_INFO(logger, "[message/friend-reply] 好友申请已处理, from_uid: {}, to_uid: {}, accepted: {}", actor_uid, to,
-             reply_friend.accept());
+    LOG_INFO(logger, "[message/friend-reply] Recorded friend request decision, from_uid: {}, to_uid: {}, accepted: {}",
+             actor_uid, to, reply_friend.accept());
     SetTcpPacketStatus(rsp, ErrorCodes::Success);
     co_return rsp;
 }
@@ -99,7 +102,8 @@ seastar::future<int> friends::store_reply(int64_t actor_uid, const protocol::Rep
         message_io::insert_friend insert_friend_operation{friend_data};
         result = co_await _io.submit(std::move(insert_friend_operation));
         if (result == -1) {
-            LOG_ERROR(logger, "[message/friend-reply] 创建好友关系失败, from_uid: {}, to_uid: {}", actor_uid, to);
+            LOG_ERROR(logger, "[message/friend-reply] Could not create friendship, from_uid: {}, to_uid: {}", actor_uid,
+                      to);
             co_return -1;
         }
     } else {
@@ -110,7 +114,8 @@ seastar::future<int> friends::store_reply(int64_t actor_uid, const protocol::Rep
     message_io::update_friend_apply_status update_friend_apply_status_operation{friend_apply};
     result = co_await _io.submit(std::move(update_friend_apply_status_operation));
     if (result == -1) {
-        LOG_ERROR(logger, "[message/friend-reply] 更新好友申请状态失败, from_uid: {}, to_uid: {}", actor_uid, to);
+        LOG_ERROR(logger, "[message/friend-reply] Could not update friend request status, from_uid: {}, to_uid: {}",
+                  actor_uid, to);
     }
     co_return result;
 }
@@ -123,11 +128,11 @@ seastar::future<protocol::Packet> friends::pull_applications(request_context& co
     message_io::get_friend_apply_list get_friend_apply_list_operation{actor_uid};
     db::FriendApply::FriendApplyGroup apply_list = co_await _io.submit(std::move(get_friend_apply_list_operation));
     if (apply_list == nullptr) {
-        LOG_DEBUG(logger, "[message/friend-requests] 好友申请列表为空, uid: {}", actor_uid);
+        LOG_DEBUG(logger, "[message/friend-requests] No friend requests found, uid: {}", actor_uid);
         SetTcpPacketStatus(rsp, ErrorCodes::Success);
         co_return rsp;
     }
-    LOG_DEBUG(logger, "[message/friend-requests] 好友申请列表读取成功, uid: {}, count: {}", actor_uid,
+    LOG_DEBUG(logger, "[message/friend-requests] Loaded friend requests, uid: {}, count: {}", actor_uid,
               apply_list->size());
 
     for (const auto& apply_object : *apply_list) {
@@ -148,11 +153,11 @@ seastar::future<protocol::Packet> friends::pull_friends(request_context& context
     message_io::get_friend_list get_friend_list_operation{actor_uid};
     db::Friend::FriendGroup friend_list = co_await _io.submit(std::move(get_friend_list_operation));
     if (friend_list == nullptr) {
-        LOG_DEBUG(logger, "[message/friends] 好友列表为空, uid: {}", actor_uid);
+        LOG_DEBUG(logger, "[message/friends] No friends found, uid: {}", actor_uid);
         SetTcpPacketStatus(rsp, ErrorCodes::Success);
         co_return rsp;
     }
-    LOG_DEBUG(logger, "[message/friends] 好友列表读取成功, uid: {}, records: {}", actor_uid, friend_list->size());
+    LOG_DEBUG(logger, "[message/friends] Loaded friend list, uid: {}, records: {}", actor_uid, friend_list->size());
 
     for (const auto& friend_object : *friend_list) {
         const int64_t friend_uid = friend_object->uidB;

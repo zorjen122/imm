@@ -15,8 +15,8 @@ struct request_permit {
     gateway_io::capacity_units capacity;
 };
 
-// imm::gateway_transaction::service 是业务处理的核心类，它通过 driver 的消费模型，
-// 可以使它只关注业务处理所需要的要素，而无需关注 rpc/redis/mysql 等 io 操作的实现细节。
+// 每个 Gateway shard 有一个事务服务。它处理本 shard 的客户端登录和请求转发。
+// 需要访问 Redis、MySQL 或 Message 时，先把参数交给 I/O 队列，再等待对应的结果。
 class service
 {
     gateway_io::options _options;

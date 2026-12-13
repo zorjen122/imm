@@ -66,7 +66,8 @@ seastar::future<result> service::store(request operation, std::size_t bytes)
         position->second = seastar::make_lw_shared<object_state>();
     }
     auto state = position->second;
-    // 只有 key owner 持有文件和互斥状态；等待 key 锁的请求同样占用有界存储额度。
+    // 同一个用户和文件 ID 的请求都发到同一个 shard。该 shard 用这把锁逐个处理它们，
+    // 防止并发修改上传偏移。等锁期间也占存储额度，避免热门文件积攒无界的等待队列。
     auto exclusive = co_await seastar::get_units(state->exclusive, 1);
     response output;
     std::exception_ptr failure;
@@ -77,7 +78,8 @@ seastar::future<result> service::store(request operation, std::size_t bytes)
         failure = std::current_exception();
     }
     exclusive.return_all();
-    // map 与本请求是最后两个引用时，不再有等待者；不永久积累历史 file-id。
+    // 每个等锁或正在处理的请求都会持有这份文件状态。归还锁之后，若只剩表和当前请求持有它，
+    // 就移除表里的条目。下次收到同一文件的请求时会重新创建锁。
     if (state.use_count() == 2) {
         _objects.erase(key);
     }
@@ -96,6 +98,8 @@ seastar::future<> service::execute(unary_call* call, request operation, std::siz
                 std::visit([](const auto& input) { return valid(input); }, operation));
         });
         if (!checked) {
+            LOG_WARN(logger, "[file/api] Invalid file request; returning business FAILED with grpc_status=OK shard={}",
+                     seastar::this_shard_id());
             // 字段错误沿用业务 FAILED；gRPC 状态继续为 OK。
             deliver(std::visit(
                 [](const auto& input) -> response {
@@ -118,6 +122,8 @@ seastar::future<> service::execute(unary_call* call, request operation, std::siz
             const auto key = std::visit(
                 [](const auto& input) { return object_key(input.user_id(), input.file().file_id()); }, operation);
             const auto owner = owner_shard(key, seastar::this_smp_shard_count());
+            LOG_DEBUG(logger, "[file/api] Dispatching file request to storage shard object={} owner_shard={} shard={}",
+                      key, owner, seastar::this_shard_id());
             auto output = co_await seastar::with_scheduling_group(
                 _groups.transaction, [this, owner, operation = std::move(operation), bytes]() mutable {
                     return container().invoke_on(owner,
@@ -127,20 +133,42 @@ seastar::future<> service::execute(unary_call* call, request operation, std::siz
                 });
             status = std::move(output.status);
             if (status.ok()) {
+                std::visit(
+                    [&key](const auto& reply) {
+                        if (reply.status() == ::file::FAILED) {
+                            LOG_WARN(logger,
+                                     "[file/api] Storage rejected request object={} grpc_status=OK "
+                                     "file_status=FAILED reason={}",
+                                     key, reply.message());
+                        } else {
+                            LOG_DEBUG(logger,
+                                      "[file/api] Storage completed request object={} grpc_status=OK file_status={}",
+                                      key, ::file::TransferStatus_Name(reply.status()));
+                        }
+                    },
+                    output.payload);
                 deliver(std::move(output.payload));
+            } else {
+                LOG_WARN(logger, "[file/api] Storage could not accept request object={} grpc_status={} reason={}", key,
+                         static_cast<int>(status.error_code()), status.error_message());
             }
         }
     } catch (const std::exception& error) {
+        LOG_ERROR(logger, "[file/api] Storage operation failed grpc_status=INTERNAL shard={} error={}",
+                  seastar::this_shard_id(), error.what());
         status = grpc::Status(grpc::StatusCode::INTERNAL, error.what());
     }
-    // response 和 Finish 仅在接入 shard 使用；跨 shard 传递的是独立 protobuf 值。
-    // gRPC 负责至 OnDone 的消息寿命，任务另持 gate，避免 Finish 后服务提前析构。
+    // 存储 shard 返回独立的响应值。只有接收 RPC 的 shard 写入 gRPC 的响应对象并调用 Finish。
+    // OnDone 后 gRPC 可以释放请求对象，协程还有自己的 gate 令牌，保证服务活到任务退出。
     co_await seastar::with_scheduling_group(_groups.io, [call, status = std::move(status)] { call->Finish(status); });
 }
 template <typename Request, typename Response>
 grpc::ServerUnaryReactor* service::submit(grpc::CallbackServerContext& context, const Request& input, Response& output)
 {
-    auto reject = [&context](grpc::StatusCode code, const char* message) {
+    const auto request_bytes = input.ByteSizeLong();
+    auto reject = [&context, request_bytes](grpc::StatusCode code, const char* message) {
+        LOG_WARN(logger, "[file/api] Rejected request before storage request_bytes={} grpc_status={} reason={}",
+                 request_bytes, static_cast<int>(code), message);
         auto* call = context.DefaultReactor();
         call->Finish(grpc::Status(code, message));
         return call;
@@ -148,7 +176,7 @@ grpc::ServerUnaryReactor* service::submit(grpc::CallbackServerContext& context, 
     if (_stopping) {
         return reject(grpc::StatusCode::UNAVAILABLE, "File is stopping");
     }
-    const auto bytes = input.ByteSizeLong() + max_chunk_size + 65536;
+    const auto bytes = request_bytes + max_chunk_size + 65536;
     auto capacity = seastar::try_get_units(_requests, 1);
     auto memory = seastar::try_get_units(_request_bytes, bytes);
     if (!capacity || !memory) {

@@ -14,6 +14,7 @@
 #include <seastar/http/httpd.hh>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
@@ -43,28 +44,50 @@ handle_http_request(seastar::sharded<imm::gate_transaction::service>& services,
                     const imm::gate_protocol::route& route_endpoint, imm::gate_protocol::scheduling_groups groups,
                     std::unique_ptr<seastar::http::request> request, std::unique_ptr<seastar::http::reply> reply)
 {
+    static std::atomic<unsigned long> next_request_id{};
+    const auto request_id = next_request_id.fetch_add(1, std::memory_order_relaxed) + 1;
+    const auto started = std::chrono::steady_clock::now();
+    LOG_DEBUG(imm::logger, "[gate/api] Reading HTTP request body request_id={} method={} path={} shard={}", request_id,
+              route_endpoint.method, route_endpoint.path, seastar::this_shard_id());
     std::string body;
     body.reserve(std::min<std::size_t>(request->content_length, kMaxHttpBodyBytes));
     while (auto chunk = co_await request->content_stream->read()) {
         if (chunk.size() > kMaxHttpBodyBytes - body.size()) {
             reply->set_status(seastar::http::reply::status_type::payload_too_large);
             reply->_content = "request too large";
+            LOG_WARN(imm::logger,
+                     "[gate/api] Request body exceeded byte limit request_id={} path={} limit={} http_status=413",
+                     request_id, route_endpoint.path, kMaxHttpBodyBytes);
             co_return reply;
         }
         body.append(chunk.get(), chunk.size());
     }
 
     try {
+        LOG_DEBUG(imm::logger, "[gate/api] Dispatching HTTP request request_id={} path={} body_bytes={}", request_id,
+                  route_endpoint.path, body.size());
         auto result = co_await imm::gate_protocol::dispatch(route_endpoint, services.local(), std::move(body),
-                                                            groups.transaction);
+                                                            groups.transaction, request_id);
         if (result.body.size() > kMaxHttpBodyBytes) {
             throw std::length_error("gate response exceeds configured bound");
         }
         reply->set_status(static_cast<seastar::http::reply::status_type>(result.status));
         reply->_content = seastar::sstring(result.body);
         reply->add_header("Content-Type", "application/json");
+        const auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        if (result.error) {
+            LOG_WARN(imm::logger,
+                     "[gate/api] Prepared error response request_id={} path={} http_status={} "
+                     "api_error={} stage={} elapsed_ms={}",
+                     request_id, route_endpoint.path, result.status, result.error, result.error_stage, elapsed_ms);
+        } else {
+            LOG_DEBUG(imm::logger, "[gate/api] Prepared response request_id={} path={} http_status={} elapsed_ms={}",
+                      request_id, route_endpoint.path, result.status, elapsed_ms);
+        }
     } catch (const std::exception& error) {
-        LOG_ERROR(imm::logger, "[gate/request] 业务处理失败, error: {}", error.what());
+        LOG_ERROR(imm::logger, "[gate/api] Failed to prepare response request_id={} path={} http_status=500 error={}",
+                  request_id, route_endpoint.path, error.what());
         reply->set_status(seastar::http::reply::status_type::internal_server_error);
         reply->_content = "internal server error";
     }
@@ -119,7 +142,7 @@ seastar::future<> run_gate(seastar::app_template& app)
             }
         });
         co_await server.listen(seastar::socket_address(seastar::ipv4_addr(port)));
-        LOG_INFO(imm::logger, "[gate/startup] Seastar HTTP 服务已启动, port: {}, shards={}", port,
+        LOG_INFO(imm::logger, "[gate/startup] Seastar HTTP listener is ready, port: {}, shards={}", port,
                  seastar::this_smp_shard_count());
 
         co_await stop.wait();
@@ -141,7 +164,7 @@ seastar::future<> run_gate(seastar::app_template& app)
     co_await seastar::destroy_scheduling_group(groups.io);
     co_await seastar::destroy_scheduling_group(groups.transaction);
     co_await seastar::destroy_scheduling_group(groups.protocol);
-    LOG_INFO(imm::logger, "[gate/shutdown] 服务已停止");
+    LOG_INFO(imm::logger, "[gate/shutdown] Service stopped");
     if (failure) {
         std::rethrow_exception(failure);
     }
