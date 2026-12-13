@@ -3,6 +3,7 @@
 #include "spdlog/common.h"
 #include "spdlog/spdlog.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -54,7 +55,9 @@ class Logger final
         std::call_once(initializationFlag, [this, &executable, service] {
             const std::string name{serviceName(service)};
             const auto logRoot = std::filesystem::weakly_canonical(executable).parent_path() / "logs";
-            serviceLogger_ = createLogger(name, logRoot / name);
+            const auto node = node_name();
+            const auto file = node.empty() ? name : name + "-" + node;
+            serviceLogger_ = createLogger(file, logRoot / name);
             spdlog::set_default_logger(serviceLogger_);
         });
     }
@@ -96,6 +99,22 @@ class Logger final
         case Service::State:
             return "state";
         }
+    }
+
+    static std::string node_name()
+    {
+        std::string name;
+        if (const auto* node = std::getenv("IMM_NODE")) {
+            for (const unsigned char byte : std::string_view(node)) {
+                if ((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
+                    byte == '-') {
+                    name += static_cast<char>(byte);
+                } else {
+                    name += fmt::format("_{:02x}", byte);
+                }
+            }
+        }
+        return name;
     }
 
     static std::shared_ptr<spdlog::logger> createLogger(const std::string& name, const std::filesystem::path& path)
