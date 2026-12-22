@@ -27,6 +27,7 @@ message sign_in_response {
   optional string gateway_id = 6;
   optional string chat_token = 7;
   optional int32 chat_token_expires_in = 8;
+  optional string username = 9;
 }
 message gateway_request {
   optional int64 uid = 1;

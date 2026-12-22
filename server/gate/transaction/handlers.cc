@@ -137,6 +137,7 @@ seastar::future<gate_api::sign_in_response> service::handle(gate_api::sign_in_re
     response.set_gateway_id(node.id);
     response.set_chat_token(std::move(token));
     response.set_chat_token_expires_in(token_ttl_seconds);
+    response.set_username(account->username);
     co_return response;
 }
 seastar::future<gate_api::gateway_response> service::handle(gate_api::gateway_request request)
