@@ -59,6 +59,18 @@ int validate(const protocol::ClientRequest& request)
             return ErrorCodes::ProtobufPacket;
         }
     }
+    switch (request.operation()) {
+    case protocol::OP_SEND_TEXT:
+    case protocol::OP_SEND_FILE:
+    case protocol::OP_SEND_GROUP_TEXT:
+    case protocol::OP_SEND_GROUP_FILE:
+        if (TcpPacketConversationId(request.packet()) <= 0) {
+            return ErrorCodes::JsonParser;
+        }
+        break;
+    default:
+        break;
+    }
     return 0;
 }
 ClientEnvelope decode(std::string_view payload)

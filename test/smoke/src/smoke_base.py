@@ -40,8 +40,14 @@ def main():
         a.login(init=False)
         b.login(init=False)
 
+        friends = a.request(Operation.OP_PULL_FRIEND_LIST, {})
+        conversation_id = next(item["conversationId"] for item in friends.get("friendList", [])
+                               if item["uid"] == 1002)
+        require(friends.get("error") == 0 and conversation_id > 0, friends)
+
         accepted = a.request(Operation.OP_SEND_TEXT, {
             "to": 1002,
+            "conversationId": conversation_id,
             "data": text_payload,
             "clientMessageId": f"smoke-text-{upload_file_id}",
         })
@@ -67,6 +73,7 @@ def main():
 
         online = a.request(Operation.OP_SEND_TEXT, {
             "to": 1002,
+            "conversationId": conversation_id,
             "data": online_payload,
             "clientMessageId": f"smoke-online-{upload_file_id}",
         })

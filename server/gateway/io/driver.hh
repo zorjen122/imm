@@ -12,6 +12,7 @@
 #include <set>
 #include <functional>
 #include <unordered_map>
+#include <vector>
 
 namespace imm::gateway_io
 {
@@ -36,6 +37,7 @@ class driver
     // 持有独立的 gRPC link。拓扑稳定且连接建立后，M 个 shard、N 个节点对应
     // M × N 条流；重连替换该节点的 link，拓扑增删同步调整本表。
     std::unordered_map<message_node_id, std::unique_ptr<message_link>> _message_links;
+    std::vector<message_node_id> _message_nodes;
     std::unordered_map<std::string, pending_command> _pending;
     budget _pending_budget;
     seastar::abort_source _abort;

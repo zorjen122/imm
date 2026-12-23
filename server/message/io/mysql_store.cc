@@ -131,6 +131,11 @@ seastar::future<db::MessageAcceptResult> mysql_store::execute(accept_direct_text
         }
 
         accepted.conversationId = field<int64_t>(friend_row[0]);
+        if (accepted.conversationId != operation.conversation_id) {
+            co_await _connection.command("ROLLBACK");
+            accepted.error = ErrorCodes::MessageOwnershipInvalid;
+            co_return accepted;
+        }
         (co_await query(
             R"(INSERT IGNORE INTO conversationUserStates (conversationId, uid, joinedSeq) VALUES (?, ?, 1), (?, ?, 1))",
             parameters(accepted.conversationId, sender_id, accepted.conversationId, receiver_id)));
@@ -334,6 +339,11 @@ seastar::future<db::GroupMessageAcceptResult> mysql_store::execute(accept_group_
             co_return accepted;
         }
         accepted.conversationId = field<int64_t>(group_row[0]);
+        if (accepted.conversationId != operation.conversation_id) {
+            co_await _connection.command("ROLLBACK");
+            accepted.error = ErrorCodes::MessageOwnershipInvalid;
+            co_return accepted;
+        }
         if (require_ready_owned_file &&
             !(co_await query(
                   R"(SELECT 1 FROM fileObjects WHERE fileId = ? AND ownerUid = ? AND state = 1 AND expiresTime > ? FOR UPDATE)",

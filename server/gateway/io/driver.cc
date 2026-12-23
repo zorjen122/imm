@@ -149,6 +149,7 @@ seastar::future<> driver::grpc_control()
                     ++current;
                 }
             }
+            _message_nodes.assign(retained.begin(), retained.end());
         } catch (const std::exception& error) {
             if (!_stopping) {
                 LOG_WARN(logger, "[gateway/topology] {}", error.what());
@@ -194,28 +195,15 @@ seastar::future<> driver::wait_ready()
 }
 message_link& driver::select_grpc_link(int64_t conversation_id)
 {
-    message_link* selected{};
-    size_t highest{};
-    for (auto& [id, link] : _message_links) {
-        if (!link->healthy()) {
-            continue;
-        }
-        // 有会话 ID 时，给每个健康节点算一个分数并取最高分。健康节点集合不变时，选路结果相同。
-        // 无会话 ID 时，按当前在途命令数分流。
-        if (conversation_id > 0) {
-            const auto score = std::hash<std::string>{}(std::to_string(conversation_id) + ":" + id);
-            if (!selected || score > highest) {
-                selected = link.get();
-                highest = score;
-            }
-        } else if (!selected || link->inflight() < selected->inflight()) {
-            selected = link.get();
-        }
+    if (_message_nodes.empty()) {
+        throw std::runtime_error("no Message nodes");
     }
-    if (!selected) {
-        throw std::runtime_error("no healthy Message stream");
+    const auto& id = message_route::owner_node(std::max<int64_t>(0, conversation_id), _message_nodes);
+    auto found = _message_links.find(id);
+    if (found == _message_links.end() || !found->second->healthy()) {
+        throw std::runtime_error("selected Message stream unavailable: " + id);
     }
-    return *selected;
+    return *found->second;
 }
 void driver::on_grpc_frame(message_link& link, gateway::MessageToGatewayFrame frame)
 {

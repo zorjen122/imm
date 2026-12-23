@@ -35,17 +35,18 @@ seastar::future<accepted_message> messages::accept_text(int64_t actor_uid, const
     accepted_message result;
     const auto& send = request.send_text_request();
     auto* response = result.response.mutable_send_message_response();
-    if (actor_uid <= 0 || send.to() <= 0 || send.content().empty() || send.client_message_id().empty()) {
+    if (actor_uid <= 0 || send.to() <= 0 || send.conversation_id() <= 0 || send.content().empty() ||
+        send.client_message_id().empty()) {
         LOG_WARN(logger, "[message/direct-text] Rejected invalid message, from_uid: {}, to_uid: {}", actor_uid,
                  send.to());
         SetTcpPacketStatus(result.response, ErrorCodes::JsonParser,
-                           "actor, to, content and client_message_id are required");
+                           "actor, to, conversation_id, content and client_message_id are required");
         co_return result;
     }
 
     const std::string send_date_time = getCurrentDateTime();
-    message_io::accept_direct_text operation_accept_direct_text{actor_uid, send.to(), send.client_message_id(),
-                                                                send.content(), send_date_time};
+    message_io::accept_direct_text operation_accept_direct_text{
+        actor_uid, send.to(), send.conversation_id(), send.client_message_id(), send.content(), send_date_time};
     auto accepted = co_await _io.submit(std::move(operation_accept_direct_text));
     SetTcpPacketStatus(result.response, accepted.error,
                        accepted.error == ErrorCodes::Success
@@ -94,17 +95,19 @@ seastar::future<accepted_message> messages::accept_group_text(int64_t actor_uid,
     accepted_message result;
     const auto& send = request.send_group_text_request();
     auto* response = result.response.mutable_send_message_response();
-    if (actor_uid <= 0 || send.group_id() <= 0 || send.content().empty() || send.client_message_id().empty()) {
+    if (actor_uid <= 0 || send.group_id() <= 0 || send.conversation_id() <= 0 || send.content().empty() ||
+        send.client_message_id().empty()) {
         LOG_WARN(logger, "[message/group-text] Rejected invalid message, from_uid: {}, group_id: {}", actor_uid,
                  send.group_id());
         SetTcpPacketStatus(result.response, ErrorCodes::JsonParser,
-                           "actor, group_id, content and client_message_id are required");
+                           "actor, group_id, conversation_id, content and client_message_id are required");
         co_return result;
     }
 
     const std::string send_date_time = getCurrentDateTime();
     message_io::accept_group_message operation_accept_group_message{
-        actor_uid, send.group_id(), send.client_message_id(), send.content(), db::Message::TEXT, send_date_time};
+        actor_uid,      send.group_id(),   send.conversation_id(), send.client_message_id(),
+        send.content(), db::Message::TEXT, send_date_time};
     auto accepted = co_await _io.submit(std::move(operation_accept_group_message));
     SetTcpPacketStatus(result.response, accepted.error,
                        accepted.error == ErrorCodes::Success
@@ -203,10 +206,12 @@ seastar::future<accepted_message> messages::accept_file(int64_t actor_uid, const
     accepted_message result;
     const auto& send = request.send_file_request();
     auto* response = result.response.mutable_send_message_response();
-    if (actor_uid <= 0 || send.to() <= 0 || !send.has_file() || send.client_message_id().empty()) {
+    if (actor_uid <= 0 || send.to() <= 0 || send.conversation_id() <= 0 || !send.has_file() ||
+        send.client_message_id().empty()) {
         LOG_WARN(logger, "[message/direct-file] Rejected invalid message, from_uid: {}, to_uid: {}", actor_uid,
                  send.to());
-        SetTcpPacketStatus(result.response, ErrorCodes::JsonParser, "to, file and client_message_id are required");
+        SetTcpPacketStatus(result.response, ErrorCodes::JsonParser,
+                           "to, conversation_id, file and client_message_id are required");
         co_return result;
     }
     message_io::find_ready_file operation_find_ready_file{send.file().file_id(), actor_uid};
@@ -217,8 +222,13 @@ seastar::future<accepted_message> messages::accept_file(int64_t actor_uid, const
         SetTcpPacketStatus(result.response, ErrorCodes::NotFound, "ready file not found");
         co_return result;
     }
-    message_io::accept_direct_text operation_accept_direct_text{
-        actor_uid, send.to(), send.client_message_id(), file->fileId, getCurrentDateTime(), db::Message::Type::FILE};
+    message_io::accept_direct_text operation_accept_direct_text{actor_uid,
+                                                                send.to(),
+                                                                send.conversation_id(),
+                                                                send.client_message_id(),
+                                                                file->fileId,
+                                                                getCurrentDateTime(),
+                                                                db::Message::Type::FILE};
     const auto accepted = co_await _io.submit(std::move(operation_accept_direct_text));
     SetTcpPacketStatus(result.response, accepted.error, accepted.diagnostic);
     if (accepted.error != ErrorCodes::Success) {
@@ -253,11 +263,12 @@ seastar::future<accepted_message> messages::accept_group_file(int64_t actor_uid,
     accepted_message result;
     const auto& send = request.send_group_file_request();
     auto* response = result.response.mutable_send_message_response();
-    if (actor_uid <= 0 || send.group_id() <= 0 || !send.has_file() || send.client_message_id().empty()) {
+    if (actor_uid <= 0 || send.group_id() <= 0 || send.conversation_id() <= 0 || !send.has_file() ||
+        send.client_message_id().empty()) {
         LOG_WARN(logger, "[message/group-file] Rejected invalid message, from_uid: {}, group_id: {}", actor_uid,
                  send.group_id());
         SetTcpPacketStatus(result.response, ErrorCodes::JsonParser,
-                           "group_id, file and client_message_id are required");
+                           "group_id, conversation_id, file and client_message_id are required");
         co_return result;
     }
     message_io::find_ready_file operation_find_ready_file{send.file().file_id(), actor_uid};
@@ -269,9 +280,8 @@ seastar::future<accepted_message> messages::accept_group_file(int64_t actor_uid,
         co_return result;
     }
     message_io::accept_group_message operation_accept_group_message{
-        actor_uid,    send.group_id(),         send.client_message_id(),
-        file->fileId, db::Message::Type::FILE, getCurrentDateTime(),
-        true};
+        actor_uid,    send.group_id(),         send.conversation_id(), send.client_message_id(),
+        file->fileId, db::Message::Type::FILE, getCurrentDateTime(),   true};
     const auto accepted = co_await _io.submit(std::move(operation_accept_group_message));
     SetTcpPacketStatus(result.response, accepted.error, accepted.diagnostic);
     if (accepted.error != ErrorCodes::Success) {

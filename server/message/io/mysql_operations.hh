@@ -47,6 +47,7 @@ struct accept_direct_text {
     using result_type = db::MessageAcceptResult;
     long sender_id{};
     long receiver_id{};
+    int64_t conversation_id{};
     std::string client_message_id{};
     std::string content{};
     std::string send_date_time{};
@@ -92,6 +93,7 @@ struct accept_group_message {
     using result_type = db::GroupMessageAcceptResult;
     long sender_id{};
     long group_id{};
+    int64_t conversation_id{};
     std::string client_message_id{};
     std::string content{};
     int message_type{};

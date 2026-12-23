@@ -166,6 +166,7 @@ seastar::future<protocol::Packet> friends::pull_friends(request_context& context
         if (friend_info != nullptr) {
             auto* info = payload->add_friends();
             info->set_uid(friend_uid);
+            info->set_conversation_id(friend_object->conversationId);
             info->set_name(friend_info->name);
             info->set_age(friend_info->age);
             info->set_sex(friend_info->sex);

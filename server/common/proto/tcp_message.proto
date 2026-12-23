@@ -81,6 +81,7 @@ message UserInfo {
   int32 age = 3;              // 年龄
   string sex = 4;             // 性别
   string head_image_url = 5;  // 头像地址
+  int64 conversation_id = 6;  // 好友列表中该好友对应的单聊会话 ID
 }
 
 // 一条好友申请。
@@ -247,7 +248,7 @@ message SendTextRequest {
   int64 to = 1;                   // 接收者用户 ID
   bytes content = 2;              // 文本内容的字节数据
   string client_message_id = 3;   // 客户端生成的幂等 ID，重试同一条消息时保持不变
-  int64 conversation_id = 4;      // 客户端已知的会话 ID；服务端以好友关系中的会话为准
+  int64 conversation_id = 4;      // 必填；必须匹配好友关系中的单聊会话 ID
 }
 
 // 向群组发送一条文本消息。
@@ -255,7 +256,7 @@ message SendGroupTextRequest {
   int64 group_id = 1;              // 目标群 ID
   bytes content = 2;               // 文本内容的字节数据
   string client_message_id = 3;    // 客户端生成的幂等 ID，重试同一条消息时保持不变
-  int64 conversation_id = 4;       // 客户端已知的会话 ID；服务端以群组绑定的会话为准
+  int64 conversation_id = 4;       // 必填；必须匹配群组绑定的会话 ID
 }
 
 // 文本或文件消息被服务端接收后返回的位置信息。
@@ -376,7 +377,7 @@ message SendFileRequest {
   int64 to = 1;                  // 接收者用户 ID
   FileInfo file = 2;             // 已完成上传的文件；服务端使用 file_id 查找文件
   string client_message_id = 3;  // 客户端生成的幂等 ID，重试同一条消息时保持不变
-  int64 conversation_id = 4;     // 客户端已知的会话 ID；服务端以好友关系中的会话为准
+  int64 conversation_id = 4;     // 必填；必须匹配好友关系中的单聊会话 ID
 }
 
 // 向群组发送一条已上传的文件。
@@ -384,7 +385,7 @@ message SendGroupFileRequest {
   int64 group_id = 1;             // 目标群 ID
   FileInfo file = 2;              // 已完成上传的文件；服务端使用 file_id 查找文件
   string client_message_id = 3;   // 客户端生成的幂等 ID，重试同一条消息时保持不变
-  int64 conversation_id = 4;      // 客户端已知的会话 ID；服务端以群组绑定的会话为准
+  int64 conversation_id = 4;      // 必填；必须匹配群组绑定的会话 ID
 }
 
 // 服务端向会话成员推送的文件消息。

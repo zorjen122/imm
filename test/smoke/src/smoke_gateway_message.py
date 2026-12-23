@@ -304,11 +304,11 @@ try:
     def require_revoked(client, owned_file, label):
         denied = {
             "text": client.request(OP_SEND_GROUP_TEXT, {
-                "groupId": group_id, "data": label + "-text",
+                "groupId": group_id, "conversationId": group_conversation_id, "data": label + "-text",
                 "clientMessageId": client_message_id + "_" + label + "_text",
             }),
             "file": client.request(OP_SEND_GROUP_FILE, {
-                "groupId": group_id, "file": owned_file,
+                "groupId": group_id, "conversationId": group_conversation_id, "file": owned_file,
                 "clientMessageId": client_message_id + "_" + label + "_file",
             }),
             "sync": client.request(OP_PULL_CONVERSATION_MESSAGES, {
@@ -357,7 +357,7 @@ try:
     # Messages created while B is absent remain outside B's next membership
     # window; only messages sent after reapproval are visible in sync.
     absent_message = a.request(OP_SEND_GROUP_TEXT, {
-        "groupId": group_id, "data": "while-b-absent",
+        "groupId": group_id, "conversationId": group_conversation_id, "data": "while-b-absent",
         "clientMessageId": client_message_id + "_while_b_absent",
     })
     require(absent_message.get("error") == 0, absent_message)
@@ -368,7 +368,7 @@ try:
         "groupId": group_id, "requestorUid": uid_b, "accept": True,
     }).get("error") == 0, "second rejoin approval failed")
     visible_message = a.request(OP_SEND_GROUP_TEXT, {
-        "groupId": group_id, "data": "after-b-rejoined",
+        "groupId": group_id, "conversationId": group_conversation_id, "data": "after-b-rejoined",
         "clientMessageId": client_message_id + "_after_b_rejoined",
     })
     require(visible_message.get("error") == 0, visible_message)
@@ -430,7 +430,7 @@ try:
     require(ui_group_view.get("groupName") == "UI-regression-group", ui_group_view)
     ui_message_id = client_message_id + "_ui_group"
     ui_message = a.request(OP_SEND_GROUP_TEXT, {
-        "groupId": ui_group_id, "data": "UI group message",
+        "groupId": ui_group_id, "conversationId": ui_group_view["conversationId"], "data": "UI group message",
         "clientMessageId": ui_message_id,
     })
     require(ui_message.get("error") == 0, ui_message)

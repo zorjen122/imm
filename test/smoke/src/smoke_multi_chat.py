@@ -3,7 +3,8 @@ import os
 import subprocess
 import time
 
-from imm_tcp_client import Operation, PushType, ImmClient, is_retryable_error, request_chat_auth, require
+from imm_tcp_client import (ERROR_INVALID_REQUEST, ERROR_MESSAGE_OWNERSHIP_INVALID,
+                            Operation, PushType, ImmClient, is_retryable_error, request_chat_auth, require)
 
 UID_A = int(os.environ["UID_A"])
 UID_B = int(os.environ["UID_B"])
@@ -108,28 +109,27 @@ try:
     friends_b = b.request(Operation.OP_PULL_FRIEND_LIST, {"uid": UID_B})
     require(friends_a.get("error") == 0, f"pull friend list A failed: {friends_a}")
     require(friends_b.get("error") == 0, f"pull friend list B failed: {friends_b}")
-    require(
-        any(item.get("uid") == UID_B for item in friends_a.get("friendList", [])),
-        f"A friend list missing {UID_B}: {friends_a}",
-    )
-    require(
-        any(item.get("uid") == UID_A for item in friends_b.get("friendList", [])),
-        f"B friend list missing {UID_A}: {friends_b}",
-    )
-    print("cross-node friend pull ok")
+    conversations_a = [item.get("conversationId", 0) for item in friends_a.get("friendList", [])
+                       if item.get("uid") == UID_B]
+    conversations_b = [item.get("conversationId", 0) for item in friends_b.get("friendList", [])
+                       if item.get("uid") == UID_A]
+    require(len(conversations_a) == 1 and conversations_a == conversations_b and conversations_a[0] > 0,
+            f"friendship conversation ID mismatch: {conversations_a}, {conversations_b}")
+    conversation_id = conversations_a[0]
+    print("cross-node friend pull and conversation ID ok")
 
     client_message_id = f"multi_text_{time.time_ns()}"
-    text_rsp = a.request(
-        Operation.OP_SEND_TEXT,
-        {
-            "from": UID_A,
-            "to": UID_B,
-            "clientMessageId": client_message_id,
-            "data": TEXT_PAYLOAD,
-        },
-    )
+    command = {"from": UID_A, "to": UID_B, "clientMessageId": client_message_id, "data": TEXT_PAYLOAD}
+    missing = a.request(Operation.OP_SEND_TEXT, command)
+    require(missing.get("error") == ERROR_INVALID_REQUEST, f"missing conversation ID accepted: {missing}")
+    wrong = a.request(Operation.OP_SEND_TEXT, {**command, "conversationId": conversation_id ^ 1})
+    require(wrong.get("error") == ERROR_MESSAGE_OWNERSHIP_INVALID, f"wrong conversation ID accepted: {wrong}")
+    print("direct text rejects missing and mismatched conversation IDs")
+
+    text_rsp = a.request(Operation.OP_SEND_TEXT, {**command, "conversationId": conversation_id})
     require(text_rsp.get("error") == 0, f"cross-node text response failed: {text_rsp}")
-    require(text_rsp.get("messageId", 0) > 0, f"cross-node message id missing: {text_rsp}")
+    require(text_rsp.get("messageId", 0) > 0 and text_rsp.get("conversationId") == conversation_id
+            and text_rsp.get("conversationSeq") == 1, f"cross-node first message mismatch: {text_rsp}")
 
     text_push = b.expect_push(
         PushType.PUSH_TYPE_TEXT_MESSAGE,
@@ -160,6 +160,7 @@ try:
         delayed_body = {
             "from": UID_A,
             "to": UID_B,
+            "conversationId": conversation_id,
             "clientMessageId": f"multi_delay_{time.time_ns()}",
             "data": "rpc_delay_after_accept",
             "requestTimeoutMs": 100,

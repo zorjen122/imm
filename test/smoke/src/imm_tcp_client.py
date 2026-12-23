@@ -35,6 +35,8 @@ _ensure_proto_module()
 
 from tcp_message_pb2 import ClientEnvelope, Operation, Packet, PushType  # noqa: E402
 
+ERROR_INVALID_REQUEST = 1000
+ERROR_MESSAGE_OWNERSHIP_INVALID = 1026
 RETRYABLE_ERRORS = {1002, 1018, 1020, 1027, 1028, 1029}
 
 

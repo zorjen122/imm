@@ -1,6 +1,8 @@
 #pragma once
 #include <cassert>
 #include <cstdint>
+#include <span>
+#include <string>
 #include <string_view>
 
 namespace imm::message_route
@@ -16,5 +18,11 @@ inline unsigned owner_shard(std::string_view gateway_id, unsigned shard_count)
         hash = (hash ^ byte) * 1099511628211ULL;
     }
     return hash % shard_count;
+}
+// nodes 按节点 ID 排序，包含 State 下发的完整有效节点集合。
+inline const std::string& owner_node(int64_t key, std::span<const std::string> nodes)
+{
+    assert(key >= 0 && !nodes.empty());
+    return nodes[static_cast<uint64_t>(key) % nodes.size()];
 }
 } // namespace imm::message_route
